@@ -31,7 +31,8 @@ class ShareHandlingUpdaterTest : TestWithMockBukkit() {
         player.maxHealth = 15.1
 
         val playerProfileKey = ProfileKey.of(ContainerType.WORLD, "world", ProfileTypes.SURVIVAL, player.uniqueId)
-        ShareHandlingUpdater.updateProfile(multiverseInventories, player, PersistingProfile(Sharables.enabledOf(), playerProfileKey))
+        FutureNow.get(ShareHandlingUpdater.updateProfile(
+            multiverseInventories, player, PersistingProfile(Sharables.enabledOf(), playerProfileKey)))
         val playerProfile = FutureNow.get(profileDataSource.getPlayerProfile(playerProfileKey))
         assertEquals(4.4, playerProfile.get(Sharables.HEALTH))
         assertEquals(15.1, playerProfile.get(Sharables.MAX_HEALTH))

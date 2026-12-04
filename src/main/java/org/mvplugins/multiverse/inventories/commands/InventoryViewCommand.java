@@ -6,17 +6,17 @@ import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
-import org.mvplugins.multiverse.core.locale.message.Message;
-import org.mvplugins.multiverse.core.world.MultiverseWorld;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandCompletion;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandPermission;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Description;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Flags;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Subcommand;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Syntax;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import org.mvplugins.multiverse.inventories.internal.locale.message.Message;
+import org.mvplugins.multiverse.inventories.command.ProfileWorld;
+import co.aikar.commands.annotation.CommandCompletion;
+import co.aikar.commands.annotation.CommandPermission;
+import co.aikar.commands.annotation.Description;
+import co.aikar.commands.annotation.Flags;
+import co.aikar.commands.annotation.Subcommand;
+import co.aikar.commands.annotation.Syntax;
+import jakarta.inject.Inject;
+import org.jetbrains.annotations.NotNull;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.view.InventoryGUIHelper;
 import org.mvplugins.multiverse.inventories.view.PlayerInventoryData;
@@ -25,7 +25,7 @@ import org.mvplugins.multiverse.inventories.view.InventoryDataProvider;
 import org.mvplugins.multiverse.inventories.view.InventoryStatus;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
-import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
+import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 @Service
 final class InventoryViewCommand extends InventoriesCommand {
@@ -46,7 +46,7 @@ final class InventoryViewCommand extends InventoriesCommand {
     }
 
     @Subcommand("view")
-    @CommandPermission("multiverse.inventories.view")
+    @CommandPermission("inventorynexus.view")
     @CommandCompletion("@mvinvplayernames @mvworlds")
     @Syntax("<player> <world>")
     @Description("View a player's inventory in a specific world.")
@@ -63,9 +63,9 @@ final class InventoryViewCommand extends InventoriesCommand {
 
             @Syntax("<world>")
             @Description("The world the player's inventory is in")
-            MultiverseWorld world
+            ProfileWorld world
     ) {
-        String worldName = world.getName();
+        String worldName = world.name();
 
         // Asynchronously load data using InventoryDataProvider
         issuer.sendInfo(MVInvi18n.INVENTORY_LOADING, replace("{player}").with(targetPlayer.getName()));

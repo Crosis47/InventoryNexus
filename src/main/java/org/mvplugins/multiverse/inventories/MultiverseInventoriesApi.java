@@ -3,8 +3,7 @@ package org.mvplugins.multiverse.inventories;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.ServicePriority;
 import org.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.core.MultiverseCoreApi;
-import org.mvplugins.multiverse.core.inject.PluginServiceLocator;
+import org.mvplugins.multiverse.inventories.internal.inject.PluginServiceLocator;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.dataimport.DataImportManager;
 import org.mvplugins.multiverse.inventories.profile.PlayerNamesMapper;
@@ -24,14 +23,16 @@ public final class MultiverseInventoriesApi {
 
     static void init(@NotNull MultiverseInventories multiverseInventories) {
         if (instance != null) {
-            throw new IllegalStateException("MultiverseCoreApi has already been initialized!");
+            throw new IllegalStateException("InventoryNexus API has already been initialized!");
         }
         instance = new MultiverseInventoriesApi(multiverseInventories.getServiceLocator());
         Bukkit.getServicesManager().register(MultiverseInventoriesApi.class, instance, multiverseInventories, ServicePriority.Normal);
     }
 
     static void shutdown() {
-        Bukkit.getServicesManager().unregister(instance);
+        if (instance != null) {
+            Bukkit.getServicesManager().unregister(instance);
+        }
         instance = null;
     }
 

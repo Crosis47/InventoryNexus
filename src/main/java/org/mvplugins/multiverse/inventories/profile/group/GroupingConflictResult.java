@@ -1,12 +1,12 @@
 package org.mvplugins.multiverse.inventories.profile.group;
 
 import org.jetbrains.annotations.ApiStatus;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
 import java.util.List;
 
-import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
+import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 /**
  * Represents the result of checking for grouping conflicts.

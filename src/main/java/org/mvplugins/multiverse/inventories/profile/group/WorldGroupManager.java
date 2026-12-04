@@ -2,8 +2,8 @@ package org.mvplugins.multiverse.inventories.profile.group;
 
 import org.jetbrains.annotations.ApiStatus;
 import org.jvnet.hk2.annotations.Contract;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import io.vavr.control.Try;
 
 import java.util.List;
 

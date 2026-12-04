@@ -3,7 +3,7 @@ package org.mvplugins.multiverse.inventories.handleshare;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.ApiStatus;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
+import jakarta.inject.Inject;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 
 import java.util.Map;

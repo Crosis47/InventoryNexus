@@ -1,16 +1,16 @@
 package org.mvplugins.multiverse.inventories.profile.group;
 
 import com.dumptruckman.minecraft.util.Logging;
+import jakarta.inject.Provider;
 import com.google.common.collect.Lists;
 import org.apache.logging.log4j.util.Strings;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.MVCommandManager;
-import org.mvplugins.multiverse.core.utils.StringFormatter;
-import org.mvplugins.multiverse.core.world.WorldManager;
-import org.mvplugins.multiverse.external.commentedconfiguration.CommentedConfiguration;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandManager;
+import org.mvplugins.multiverse.inventories.internal.utils.StringFormatter;
+import io.github.townyadvanced.commentedconfiguration.CommentedConfiguration;
+import jakarta.inject.Inject;
+import org.jetbrains.annotations.NotNull;
+import io.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStoreProvider;
@@ -33,10 +33,10 @@ import java.util.Set;
 final class YamlWorldGroupManager extends AbstractWorldGroupManager {
 
     private final String[] groupSectionComments = {
-            "# Multiverse-Inventories Groups",
+            "# InventoryNexus world groups",
             "",
-            "# To ADD, DELETE, and EDIT groups use the command /mvinv group.",
-            "# No support will be given for those who manually edit these groups."
+            "# Use /inventorynexus group to edit groups.",
+            "# World names can be listed before those worlds are loaded."
     };
 
     private final GroupWorldNameValidator groupWorldNameValidator;
@@ -46,12 +46,11 @@ final class YamlWorldGroupManager extends AbstractWorldGroupManager {
     @Inject
     YamlWorldGroupManager(
             @NotNull MultiverseInventories plugin,
-            @NotNull MVCommandManager commandManager,
+            @NotNull Provider<MVCommandManager> commandManager,
             @NotNull InventoriesConfig inventoriesConfig,
             @NotNull ProfileContainerStoreProvider profileContainerStoreProvider,
-            @NotNull WorldManager worldManager,
             @NotNull GroupWorldNameValidator groupWorldNameValidator) {
-        super(plugin, commandManager, inventoriesConfig, profileContainerStoreProvider, worldManager);
+        super(plugin, commandManager, inventoriesConfig, profileContainerStoreProvider);
         this.groupWorldNameValidator = groupWorldNameValidator;
     }
 
@@ -68,7 +67,9 @@ final class YamlWorldGroupManager extends AbstractWorldGroupManager {
             }
             // Load the configuration file into memory
             groupsConfig = new CommentedConfiguration(groupsConfigFile.toPath());
-            groupsConfig.load();
+            if (!groupsConfig.load()) {
+                throw new java.io.IOException("Could not read groups.yml");
+            }
 
             if (migrateGroups) {
                 migrateGroups(inventoriesConfig.getConfig());
@@ -86,11 +87,12 @@ final class YamlWorldGroupManager extends AbstractWorldGroupManager {
             final List<WorldGroup> worldGroups = getGroupsFromConfig();
             if (worldGroups == null) {
                 Logging.info("No world groups have been configured!");
-                Logging.info("This will cause all worlds configured for Multiverse to have separate player " +
+                Logging.info("This will cause all worlds to have separate player " +
                         "statistics/inventories.");
                 return;
             }
 
+            getGroupNames().clear();
             for (final WorldGroup worldGroup : worldGroups) {
                 getGroupNames().put(worldGroup.getName().toLowerCase(), worldGroup);
             }
@@ -195,6 +197,13 @@ final class YamlWorldGroupManager extends AbstractWorldGroupManager {
                 Logging.warning("Disabled shares formatted incorrectly for group: " + name);
             }
         }
+        if (dataMap.containsKey("gamemode-shares")) {
+            if (!(dataMap.get("gamemode-shares") instanceof List<?> rules)
+                    || rules.stream().anyMatch(rule -> !(rule instanceof String nameRule) || nameRule.isBlank())) {
+                throw new IllegalArgumentException("gamemode-shares for group " + name + " must be a list of share names");
+            }
+            profile.setGamemodeShares(rules.stream().map(String.class::cast).toList());
+        }
         if (dataMap.containsKey("spawn")) {
             Object spawnPropsObj = dataMap.get("spawn");
             if (spawnPropsObj instanceof ConfigurationSection) {
@@ -238,6 +247,7 @@ final class YamlWorldGroupManager extends AbstractWorldGroupManager {
         if (!disabledSharesList.isEmpty()) {
             results.put("disabled-shares", disabledSharesList);
         }
+        profile.getGamemodeShares().ifPresent(rules -> results.put("gamemode-shares", rules));
         Map<String, Object> spawnProps = new LinkedHashMap<String, Object>();
         if (profile.getSpawnWorld() != null) {
             spawnProps.put("world", profile.getSpawnWorld());

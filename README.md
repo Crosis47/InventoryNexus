@@ -1,48 +1,68 @@
-<p align="center">
-<img src="config/multiverse-banner.png" alt="Multiverse Logo">
-</p>
+# InventoryNexus
 
-[![Modrinth](https://cdn.jsdelivr.net/npm/@intergrav/devins-badges@3/assets/cozy/available/modrinth_vector.svg)](https://modrinth.com/plugin/multiverse-inventories)
-[![Hangar](https://cdn.jsdelivr.net/npm/@intergrav/devins-badges@3/assets/cozy/available/hangar_vector.svg)](https://hangar.papermc.io/Multiverse/Multiverse-Inventories)
-[![Bukkit](https://raw.githubusercontent.com/intergrav/devins-badges/refs/heads/v3/assets/cozy/available/bukkit_vector.svg)](https://dev.bukkit.org/projects/multiverse-inventories)
+InventoryNexus manages Minecraft player profiles, inventories and other sharables across worlds, world groups and game modes. It derives from [Multiverse-Inventories](https://github.com/Multiverse/Multiverse-Inventories) and runs as an independent plugin. Multiverse-Core is optional.
 
-[![Release Version](https://img.shields.io/github/v/release/multiverse/multiverse-inventories)](https://github.com/Multiverse/Multiverse-Inventories/releases/latest)
-[![Pre-Release Version](https://img.shields.io/github/v/release/multiverse/multiverse-inventories?include_prereleases&label=Pre-release)](https://github.com/Multiverse/Multiverse-Inventories/releases)
-[![Discord](https://img.shields.io/discord/325459248047980545?label=Discord&logo=discord)](https://discord.gg/NZtfKky)
-[![Donate on Github Sponsor](https://img.shields.io/badge/Github%20Sponsor-Donate-pink?logo=githubsponsors)](https://github.com/sponsors/Multiverse)
-[![Donate on Open Collective](https://img.shields.io/badge/Open%20Collective-Donate-blue?style=flat&logo=opencollective)](https://opencollective.com/multiverse-plugins)
+## Build
 
-## About
+Run `./gradlew build` with Java 21. Use `gradlew.bat build` on Windows. The installable artifact is `build/libs/InventoryNexus-0.1.0-SNAPSHOT.jar`. Paper 26.3 requires Java 25 or newer to run.
 
-[Multiverse Inventories](https://dev.bukkit.org/projects/multiverse-inventories) is an add-on Plugin for [Multiverse core](https://dev.bukkit.org/projects/multiverse-core) that lets players have separate inventories **per world!** This makes it possible to create multi gamemode servers without Velocity or Bungee!
+## Commands and integrations
 
-Now it's time to create your very own server with Multiverse Inventories, do check out our [Wiki](https://mvplugins.org) and [Usage Guide](https://mvplugins.org/inventories/fundamentals/basic-usage/) to get started. Feel free to hop onto our [Discord](https://discord.gg/NZtfKky) if you have any questions or just want to have a chat with us!
+- `/inventorynexus` or `/in` opens help. The `/mvinv` root is retained for existing scripts.
+- `/inventorynexus lastlocation <world>` resolves a stored location or the loaded world's spawn.
+- `/inventorynexus integrations` reports integration status.
+- Administrative operations that require confirmation use `/inventorynexus confirm <code>`.
+- See the [permission reference](docs/permissions.md) for the `inventorynexus.default` and `inventorynexus.admin` bundles, individual commands, bypasses, and Multiverse teleport permissions.
+- Multiverse-Core can register `ll:` destinations. Use `integrations.multiverse.enabled` and `integrations.multiverse.register-last-location-destination` in `config.yml`. Integration changes take effect on restart.
 
-## Our other amazing sub-modules:
+## Separate inventories, shared position
 
-With just [Multiverse Core](https://github.com/multiverse/multiverse-core) and any of the below plugins, you can access all of these other related features in the Multiverse ecosystem.
+Add these keys to `plugins/InventoryNexus/config.yml` and retain the existing entries under `share-handling`.
 
-* [Multiverse-NetherPortals](https://github.com/Multiverse/Multiverse-NetherPortals) -> Have separate nether and end worlds for each of your overworlds!
-* [Multiverse-Portals](https://github.com/Multiverse/Multiverse-Portals) -> Make custom portals to go to any destination!
-* [Multiverse-SignPortals](https://github.com/Multiverse/Multiverse-SignPortals) -> Signs as teleporters!
-
-## Building
-Simply build the source with Gradle:
-```
-./gradlew build
+```yaml
+share-handling:
+  enable-gamemode-share-handling: true
+  gamemode-shares: [last_location]
+  active-optional-shares: [last_location]
 ```
 
-## Contributing
+A mode-only switch changes the inventory without moving the player. The normal world and group boundaries still control last-location restoration. A group can set its own `gamemode-shares` in `groups.yml`. Omit the group key to inherit the global list, use `[]` to isolate all managed sharables, or use `[all]` to share all active sharables. Existing share aliases, composites and exclusions such as `[all, "-inventory"]` are supported. See the [migration notes](docs/migration.md) before changing the policy on existing profiles.
 
-**Want to help improve Multiverse Inventories?** There are several ways you can support and contribute to the project.
-* Take a look at our "Bug: Unconfirmed" issues, where you can find issues that need extra testing and investigation.
-* Want others to love Multiverse too? You can join the [Multiverse Discord community](https://discord.gg/NZtfKky) and help others with issues and setup!
-* A Multiverse guru? You can update our [Wiki](https://github.com/Multiverse/multiverse-web) with your latest tips, tricks and guides! The wiki open for all to edit and improve.
-* Love coding? You could look at ["State: Open to PR"](https://github.com/Multiverse/Multiverse-Inventories/labels/State%3A%20Open%20to%20PR) and ["Resolution: Accepted"](https://github.com/Multiverse/Multiverse-Inventories/labels/Resolution%3A%20Accepted) issues. We're always happy to receive bug fixes and feature additions as [pull requests](https://www.freecodecamp.org/news/how-to-make-your-first-pull-request-on-github-3/).
-* If you'd like to make a financial contribution to the project, do consider donating to our [Github Sponsors](https://github.com/sponsors/Multiverse) or [Open Collective](https://opencollective.com/multiverse-plugins)!
+## Inventory crash checkpoints
 
-Additionally, we would like to give a big thanks to everyone that has supported Multiverse over the years, as well as those in the years to come. Thank you!
+InventoryNexus saves changed live inventories through Minecraft's player-data save path every five minutes by default, matching vanilla's 6,000-tick autosave interval at 20 TPS. It also checkpoints the live inventory around profile changes. The checkpoint includes the player's carried inventory, armor, offhand, and ender chest. It works with either profile backend. [Paper player-data save API](https://jd.papermc.io/paper/1.21.10/org/bukkit/entity/Player.html#saveData())
 
-## License
+Set `performance.inventory-checkpoint-interval-seconds` in `plugins/InventoryNexus/config.yml` to change the interval. Set it to `0` to turn off the additional saves. Saves are spread across ticks and wait while an item is on the inventory cursor. A crash can still lose changes since the last completed checkpoint. Minecraft saves player data and world containers independently.
 
-Multiverse-Core is licensed under BSD-3-Clause License. Please see [LICENSE.md](LICENSE.md) for more info.
+## MariaDB inventory history
+
+Enable history in `plugins/InventoryNexus/config.yml` on a MariaDB-backed server, then restart.
+
+```yaml
+history:
+  enabled: true
+  snapshot-interval-seconds: 30
+  retention:
+    snapshot-hours: 48
+```
+
+InventoryNexus records changed inventories during play and takes snapshots on world and game-mode changes, death, disconnect, shutdown, and supported online inventory edits. Use `history.triggers` to adjust event capture. Setting the periodic interval to `0` keeps the event and manual captures. History starts when you enable it and stores complete inventory contents separately from current profiles.
+
+- `/inventorynexus history status` shows whether capture is enabled, pending operations, and startup totals.
+- `/inventorynexus history capture <online-player>` takes a manual snapshot and prints its ID after it is saved.
+- `/inventorynexus history list <player> [page]` lists 20 snapshots per page. It accepts a known player name or UUID.
+- `/inventorynexus history show <id>` shows the saved item slots and profile owners.
+- `/inventorynexus history inspect <player> <time-or-#id>` opens a snapshot by ID or finds the latest snapshot at or before a time. Use an age such as `15m`, an ISO 8601 timestamp such as `2026-12-03T18:00:00Z`, or an ID such as `#42`.
+- `/inventorynexus history compare <player> <from> [to|current]` compares two snapshots or compares a snapshot with the online player's current inventory if you omit `to`. The two sides must use the same inventory profile owners. Use two snapshot selectors for an offline player.
+
+Comparisons show quantity changes for each exact item variant and identify slot rearrangements when a section's item totals match. Outputs include snapshot IDs, timestamps, and profile owners. Comparisons show inventory differences between two points in time and cannot establish where missing items went.
+
+History commands require `inventorynexus.history`, which defaults to operators. The MariaDB user needs permission to create the history tables on first enable. Retention keeps one checkpoint at or before the cutoff for each player and inventory ownership layout so unchanged inventories remain inspectable.
+
+## Development
+
+JSON is the default for profile storage. The [MariaDB staging setup](docs/migration.md#testing-mariadb-storage) covers configuration, importing an existing copy, and checking the active backend.
+
+The [architecture and dependency audit](docs/architecture.md) describe the existing profile and storage design. The [roadmap](docs/roadmap.md) tracks incremental development and verification.
+
+The [original BSD 3-Clause license](LICENSE.md) applies to the inherited Multiverse-Inventories code. The [Multiverse-Core notice](licenses/Multiverse-Core-BSD-3-Clause.md) covers the retained infrastructure sources. Both notices ship in the plugin JAR.

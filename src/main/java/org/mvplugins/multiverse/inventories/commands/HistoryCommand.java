@@ -1,0 +1,295 @@
+package org.mvplugins.multiverse.inventories.commands;
+
+import co.aikar.commands.InvalidCommandArgument;
+import co.aikar.commands.annotation.CommandCompletion;
+import co.aikar.commands.annotation.CommandPermission;
+import co.aikar.commands.annotation.Default;
+import co.aikar.commands.annotation.Description;
+import co.aikar.commands.annotation.Subcommand;
+import jakarta.inject.Inject;
+import org.bukkit.Bukkit;
+import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
+import org.jvnet.hk2.annotations.Service;
+import org.mvplugins.multiverse.inventories.MultiverseInventories;
+import org.mvplugins.multiverse.inventories.history.HistoryStore;
+import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
+import org.mvplugins.multiverse.inventories.history.InventoryHistory;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import org.mvplugins.multiverse.inventories.profile.PlayerNamesMapper;
+
+import java.time.DateTimeException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
+
+@Service
+final class HistoryCommand extends InventoriesCommand {
+
+    private static final Pattern RELATIVE_TIME = Pattern.compile("([0-9]+)([smhd])", Pattern.CASE_INSENSITIVE);
+
+    private final MultiverseInventories plugin;
+    private final InventoryHistory history;
+    private final PlayerNamesMapper names;
+
+    @Inject
+    HistoryCommand(MultiverseInventories plugin, InventoryHistory history, PlayerNamesMapper names) {
+        this.plugin = plugin;
+        this.history = history;
+        this.names = names;
+    }
+
+    @Subcommand("history status")
+    @CommandPermission("inventorynexus.history")
+    @Description("Show inventory history status and queue counts.")
+    void status(MVCommandIssuer issuer) {
+        issuer.getIssuer().sendMessage(history.status());
+    }
+
+    @Subcommand("history list")
+    @CommandPermission("inventorynexus.history")
+    @CommandCompletion("@mvinvplayernames")
+    @Description("List snapshots for a player name or UUID, 20 per page.")
+    void list(MVCommandIssuer issuer, String player, @Default("1") int page) {
+        if (!available(issuer)) {
+            return;
+        }
+        if (page < 1) {
+            throw new InvalidCommandArgument("History pages start at 1.");
+        }
+        var sender = issuer.getIssuer();
+        respond(sender, history.store().list(playerId(player), 20, (page - 1L) * 20), entries -> {
+            if (entries.isEmpty()) {
+                sender.sendMessage("No inventory snapshots found for " + player + ".");
+            } else {
+                entries.forEach(entry -> sender.sendMessage(describe(entry)));
+            }
+        });
+    }
+
+    @Subcommand("history show")
+    @CommandPermission("inventorynexus.history")
+    @Description("Show the saved items and profile ownership for a snapshot ID.")
+    void show(MVCommandIssuer issuer, long snapshotId) {
+        if (!available(issuer)) {
+            return;
+        }
+        var sender = issuer.getIssuer();
+        respond(sender, history.store().find(snapshotId), result -> {
+            if (result.isEmpty()) {
+                sender.sendMessage("No inventory snapshot found with ID " + snapshotId + ".");
+                return;
+            }
+            showSnapshot(sender, result.get());
+        });
+    }
+
+    @Subcommand("history inspect")
+    @CommandPermission("inventorynexus.history")
+    @CommandCompletion("@mvinvplayernames 30s|15m|2h|1d")
+    @Description("Show a player's snapshot by time or #ID.")
+    void inspect(MVCommandIssuer issuer, String player, String selector) {
+        if (!available(issuer)) {
+            return;
+        }
+        var sender = issuer.getIssuer();
+        respond(sender, select(playerId(player), selector, Instant.now()), snapshot -> {
+            if (snapshot.isPresent()) {
+                showSnapshot(sender, snapshot.get());
+            } else {
+                snapshotMissing(sender, player, selector);
+            }
+        });
+    }
+
+    @Subcommand("history compare")
+    @CommandPermission("inventorynexus.history")
+    @CommandCompletion("@mvinvplayernames 30s|15m|2h|1d current|30s|15m|2h|1d")
+    @Description("Compare a snapshot with the player's live inventory or another snapshot.")
+    void compare(MVCommandIssuer issuer, String player, String from, @Default("current") String to) {
+        if (!available(issuer)) {
+            return;
+        }
+        var sender = issuer.getIssuer();
+        var playerId = playerId(player);
+        var now = Instant.now();
+        if (to.equalsIgnoreCase("current")) {
+            respond(sender, select(playerId, from, now), snapshot -> compareCurrent(sender, player, playerId, from, snapshot));
+        } else {
+            var snapshots = select(playerId, from, now).thenCombine(select(playerId, to, now), SnapshotPair::new);
+            respond(sender, snapshots, pair -> {
+                if (pair.from().isEmpty()) {
+                    snapshotMissing(sender, player, from);
+                } else if (pair.to().isEmpty()) {
+                    snapshotMissing(sender, player, to);
+                } else {
+                    var before = pair.from().get();
+                    var after = pair.to().get();
+                    var differences = history.compare(before, after);
+                    displayComparison(sender, before.entry(), describe(after.entry()), differences);
+                }
+            });
+        }
+    }
+
+    @Subcommand("history capture")
+    @CommandPermission("inventorynexus.history")
+    @CommandCompletion("@players")
+    @Description("Save a snapshot of an online player's current inventory.")
+    void capture(MVCommandIssuer issuer, String playerName) {
+        if (!available(issuer)) {
+            return;
+        }
+        var player = Bukkit.getPlayerExact(playerName);
+        if (player == null) {
+            throw new InvalidCommandArgument("Player is not online: " + playerName);
+        }
+        var sender = issuer.getIssuer();
+        respond(sender, history.capture(player, HistoryTrigger.MANUAL), id -> sender.sendMessage(id.isPresent()
+                ? "Saved inventory snapshot #" + id.getAsLong() + " for " + playerName + "."
+                : "No managed inventory shares to snapshot for " + playerName + "."));
+    }
+
+    private boolean available(MVCommandIssuer issuer) {
+        if (!history.enabled()) {
+            issuer.getIssuer().sendMessage(history.status());
+            return false;
+        }
+        return true;
+    }
+
+    private void showSnapshot(CommandSender sender, HistoryStore.Snapshot snapshot) {
+        var items = history.describe(snapshot);
+        sender.sendMessage(describe(snapshot.entry()));
+        sender.sendMessage("Profile owners " + snapshot.entry().owners());
+        items.forEach(sender::sendMessage);
+    }
+
+    private void compareCurrent(CommandSender sender, String player, UUID id, String selector,
+                                Optional<HistoryStore.Snapshot> snapshot) {
+        if (snapshot.isEmpty()) {
+            snapshotMissing(sender, player, selector);
+            return;
+        }
+        var live = Bukkit.getPlayer(id);
+        if (live == null || !live.isOnline()) {
+            sender.sendMessage(player + " is offline. Specify a second snapshot time or #ID to compare.");
+            return;
+        }
+        var before = snapshot.get();
+        var differences = history.compareToCurrent(before, live);
+        displayComparison(sender, before.entry(), "live inventory in " + live.getWorld().getName()
+                + "  " + live.getGameMode().name().toLowerCase(Locale.ROOT), differences);
+    }
+
+    private static void displayComparison(CommandSender sender, HistoryStore.Entry from, String to, List<String> changes) {
+        sender.sendMessage("From " + describe(from));
+        sender.sendMessage("To " + to);
+        sender.sendMessage("Profile owners " + from.owners());
+        changes.forEach(sender::sendMessage);
+    }
+
+    private CompletableFuture<Optional<HistoryStore.Snapshot>> select(UUID player, String selector, Instant now) {
+        if (selector.startsWith("#")) {
+            try {
+                long id = Long.parseLong(selector.substring(1));
+                if (id < 1) {
+                    throw new NumberFormatException("Nonpositive snapshot ID");
+                }
+                return history.store().find(id).thenApply(result -> result.filter(snapshot -> snapshot.entry().player().equals(player)));
+            } catch (NumberFormatException invalid) {
+                throw new InvalidCommandArgument("Use a positive snapshot ID such as #42.");
+            }
+        }
+        return history.store().findAtOrBefore(player, parseCutoff(selector, now));
+    }
+
+    private static void snapshotMissing(CommandSender sender, String player, String selector) {
+        String criterion = selector.startsWith("#") ? " with ID " : " at or before ";
+        sender.sendMessage("No inventory snapshot for " + player + criterion + selector + ".");
+    }
+
+    static Instant parseCutoff(String selector, Instant now) {
+        try {
+            Instant cutoff;
+            var relative = RELATIVE_TIME.matcher(selector);
+            if (relative.matches()) {
+                long amount = Long.parseLong(relative.group(1));
+                var elapsed = switch (relative.group(2).toLowerCase(Locale.ROOT)) {
+                    case "s" -> Duration.ofSeconds(amount);
+                    case "m" -> Duration.ofMinutes(amount);
+                    case "h" -> Duration.ofHours(amount);
+                    case "d" -> Duration.ofDays(amount);
+                    default -> throw new IllegalStateException("Unsupported relative history unit");
+                };
+                cutoff = now.minus(elapsed);
+            } else {
+                cutoff = Instant.parse(selector);
+            }
+            cutoff.toEpochMilli();
+            return cutoff;
+        } catch (DateTimeException | ArithmeticException | NumberFormatException invalid) {
+            throw new InvalidCommandArgument("Use a time such as 15m or 2026-12-03T18:00:00Z, or a snapshot ID such as #42.");
+        }
+    }
+
+    private UUID playerId(String player) {
+        try {
+            return UUID.fromString(player);
+        } catch (IllegalArgumentException invalid) {
+            return names.getKey(player).getOrElseThrow(() -> new InvalidCommandArgument("Unknown player name: " + player)).getPlayerUUID();
+        }
+    }
+
+    private <T> void respond(CommandSender sender, CompletableFuture<T> result, Consumer<T> send) {
+        result.whenComplete((value, failure) -> {
+            if (!plugin.isEnabled()) {
+                return;
+            }
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (sender instanceof Player player && !player.isOnline()) {
+                    return;
+                }
+                if (failure != null) {
+                    sender.sendMessage("Inventory history request failed. " + failure.getMessage());
+                } else {
+                    try {
+                        send.accept(value);
+                    } catch (RuntimeException invalid) {
+                        sender.sendMessage("Could not complete the inventory history request. " + invalid.getMessage());
+                    }
+                }
+            });
+        });
+    }
+
+    private static String describe(HistoryStore.Entry entry) {
+        return "#" + entry.id() + "  " + entry.capturedAt() + " (" + age(entry.capturedAt()) + ")  "
+                + entry.name() + "  " + entry.world() + "  "
+                + entry.mode().toLowerCase(Locale.ROOT) + "  " + entry.trigger().name().toLowerCase(Locale.ROOT)
+                + "  " + entry.occupiedSlots() + " occupied slots";
+    }
+
+    private static String age(Instant capturedAt) {
+        var elapsed = Duration.between(capturedAt, Instant.now());
+        if (elapsed.isNegative()) {
+            return "server timestamp is ahead";
+        }
+        if (elapsed.toDays() > 0) {
+            return elapsed.toDays() + "d " + elapsed.toHoursPart() + "h ago";
+        }
+        if (elapsed.toHours() > 0) {
+            return elapsed.toHours() + "h " + elapsed.toMinutesPart() + "m ago";
+        }
+        return elapsed.toMinutes() + "m " + elapsed.toSecondsPart() + "s ago";
+    }
+
+    private record SnapshotPair(Optional<HistoryStore.Snapshot> from, Optional<HistoryStore.Snapshot> to) {
+    }
+}

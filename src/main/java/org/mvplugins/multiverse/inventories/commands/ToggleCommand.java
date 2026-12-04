@@ -1,24 +1,22 @@
 package org.mvplugins.multiverse.inventories.commands;
 
-import org.mvplugins.multiverse.core.command.LegacyAliasCommand;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.share.Shares;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandAlias;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandCompletion;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandPermission;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Description;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Single;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Subcommand;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Syntax;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
+import co.aikar.commands.annotation.CommandCompletion;
+import co.aikar.commands.annotation.CommandPermission;
+import co.aikar.commands.annotation.Description;
+import co.aikar.commands.annotation.Single;
+import co.aikar.commands.annotation.Subcommand;
+import co.aikar.commands.annotation.Syntax;
+import jakarta.inject.Inject;
+import org.jetbrains.annotations.NotNull;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
-import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
+import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 @Service
 class ToggleCommand extends InventoriesCommand {
@@ -34,7 +32,7 @@ class ToggleCommand extends InventoriesCommand {
     }
 
     @Subcommand("toggle")
-    @CommandPermission("multiverse.inventories.addshares")
+    @CommandPermission("inventorynexus.addshares")
     @CommandCompletion("@sharables:scope=optional")
     @Syntax("<share-name>")
     @Description("Toggles the usage of optional sharables")
@@ -68,17 +66,4 @@ class ToggleCommand extends InventoriesCommand {
         inventoriesConfig.save();
     }
 
-    @Service
-    private final static class LegacyAlias extends ToggleCommand implements LegacyAliasCommand {
-        @Inject
-        LegacyAlias(InventoriesConfig inventoriesConfig) {
-            super(inventoriesConfig);
-        }
-
-        @Override
-        @CommandAlias("mvinvtoggle")
-        void onToggleCommand(MVCommandIssuer issuer, Sharable<?> sharable) {
-            super.onToggleCommand(issuer, sharable);
-        }
-    }
 }

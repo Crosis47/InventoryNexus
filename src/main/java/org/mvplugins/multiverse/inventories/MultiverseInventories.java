@@ -1,269 +1,322 @@
 package org.mvplugins.multiverse.inventories;
 
 import com.dumptruckman.minecraft.util.Logging;
+import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.serialization.ConfigurationSerialization;
 import org.bukkit.entity.Player;
-import org.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.core.config.CoreConfig;
-import org.mvplugins.multiverse.core.destination.DestinationsProvider;
-import org.mvplugins.multiverse.core.module.MultiverseModule;
-import org.mvplugins.multiverse.core.utils.StringFormatter;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.mvplugins.multiverse.inventories.command.MVInvCommandCompletion;
 import org.mvplugins.multiverse.inventories.command.MVInvCommandConditions;
+import org.mvplugins.multiverse.inventories.command.MVInvCommandContexts;
 import org.mvplugins.multiverse.inventories.command.MVInvCommandPermissions;
 import org.mvplugins.multiverse.inventories.commands.InventoriesCommand;
-import org.mvplugins.multiverse.inventories.command.MVInvCommandCompletion;
-import org.mvplugins.multiverse.inventories.command.MVInvCommandContexts;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
-import org.mvplugins.multiverse.inventories.destination.LastLocationDestination;
 import org.mvplugins.multiverse.inventories.handleshare.SingleShareWriter;
-import org.mvplugins.multiverse.inventories.listeners.MVInvListener;
 import org.mvplugins.multiverse.inventories.handleshare.WriteOnlyShareHandler;
+import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
+import org.mvplugins.multiverse.inventories.history.InventoryHistory;
+import org.mvplugins.multiverse.inventories.integration.multiverse.MultiverseIntegration;
+import org.mvplugins.multiverse.inventories.integration.vault.VaultIntegration;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandManager;
+import org.mvplugins.multiverse.inventories.internal.dynamiclistener.DynamicListenerRegistration;
+import org.mvplugins.multiverse.inventories.internal.inject.PluginServiceLocator;
+import org.mvplugins.multiverse.inventories.internal.world.location.UnloadedWorldLocation;
+import org.mvplugins.multiverse.inventories.listeners.MVInvListener;
 import org.mvplugins.multiverse.inventories.profile.PlayerNamesMapper;
+import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints;
 import org.mvplugins.multiverse.inventories.profile.ProfileCacheManager;
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
-import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
-import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
+import org.mvplugins.multiverse.inventories.profile.StorageRuntime;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStoreProvider;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
+import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.util.ItemStackConverter;
 import org.mvplugins.multiverse.inventories.util.Perm;
-import org.bukkit.Bukkit;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jakarta.inject.Provider;
-import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.util.RespawnLocation;
 
+import java.io.File;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.logging.Logger;
+import java.util.function.Consumer;
+import java.util.logging.Level;
 
-/**
- * Multiverse-Inventories plugin main class.
- */
-@Service
-public class MultiverseInventories extends MultiverseModule {
+/** InventoryNexus entry point. The Java class name is retained for source compatibility. */
+public class MultiverseInventories extends JavaPlugin {
 
-    private static final double TARGET_CORE_API_VERSION = 5.3;
-
-    @Inject
-    private Provider<CoreConfig> coreConfig;
-    @Inject
-    private Provider<DestinationsProvider> destinationsProvider;
-    @Inject
-    private Provider<InventoriesConfig> inventoriesConfig;
-    @Inject
-    private Provider<WorldGroupManager> worldGroupManager;
-    @Inject
-    private Provider<PlayerNamesMapper> playerNamesMapperProvider;
-    @Inject
-    private Provider<ProfileDataSource> profileDataSource;
-    @Inject
-    private Provider<ProfileCacheManager> profileCacheManager;
-    @Inject
-    private Provider<ProfileContainerStoreProvider> profileContainerStoreProvider;
-    @Inject
-    private Provider<MVInvCommandCompletion> mvInvCommandCompletion;
-    @Inject
-    private Provider<MVInvCommandContexts> mvInvCommandContexts;
-    @Inject
-    private Provider<MVInvCommandConditions> mvInvCommandConditions;
-    @Inject
-    private Provider<MVInvCommandPermissions> mvInvCommandPermissions;
-    @Inject
-    private Provider<BstatsMetricsConfigurator> metricsConfiguratorProvider;
-
+    private PluginServiceLocator serviceLocator;
+    private MVCommandManager commandManager;
     private InventoriesDupingPatch dupingPatch;
+    private boolean ready;
+    private StorageRuntime storage;
+    private String multiverseStatus = "Unavailable";
+    private String placeholderStatus = "Unavailable";
+    private String luckPermsStatus = "Unavailable";
+    private Consumer<Player> worldGameModeEnforcer;
 
-    public MultiverseInventories() {
-        super();
-    }
-
-    /**
-     * {@inheritDoc}
-     */
     @Override
-    public void onLoad() {
+    public void onEnable() {
+        if (!checkLegacyInstallation()) {
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+
         Logging.init(this);
-        this.getDataFolder().mkdirs();
+        boolean protectProfiles = Files.exists(getDataFolder().toPath().resolve("mariadb-active.id"));
+        try {
+            Files.createDirectories(getDataFolder().toPath());
+            serviceLocator = new PluginServiceLocator(this);
+            if (ConfigurationSerialization.getClassByAlias("UnloadedWorldLocation") == null) {
+                ConfigurationSerialization.registerClass(UnloadedWorldLocation.class);
+            }
+            ConfigurationSerialization.registerClass(RespawnLocation.class);
+            ProfileTypes.init(this);
+            Sharables.init(this);
+            Perm.register(this);
+            ItemStackConverter.init(this);
+            var config = getService(InventoriesConfig.class);
+            config.load().get();
+            protectProfiles = StorageRuntime.requiresProfileProtection(this, config.getConfig());
+            config.save().get();
+            storage = StorageRuntime.start(this, config.getConfig());
+            loadGroups();
+
+            commandManager = getService(MVCommandManager.class);
+            getService(MVInvCommandCompletion.class);
+            getService(MVInvCommandContexts.class);
+            getService(MVInvCommandConditions.class);
+            getService(MVInvCommandPermissions.class);
+            serviceLocator.getAllServices(InventoriesCommand.class).forEach(commandManager::registerCommand);
+
+            getService(PlayerNamesMapper.class).loadMap();
+            registerOptionalIntegrations();
+            var registration = getService(DynamicListenerRegistration.class);
+            serviceLocator.getAllServices(MVInvListener.class).forEach(listener -> registration.register(listener, this));
+            dupingPatch = InventoriesDupingPatch.enableDupingPatch(this);
+            MultiverseInventoriesApi.init(this);
+            getService(PlayerInventoryCheckpoints.class).start();
+            getService(InventoryHistory.class).start();
+            ready = true;
+            finishGroupLoad();
+            getLogger().info("Profile storage: " + storage.status());
+            getLogger().info("Multiverse integration: " + multiverseStatus);
+        } catch (Exception | LinkageError error) {
+            getLogger().log(Level.SEVERE, "InventoryNexus startup failed", error);
+            if (protectProfiles) {
+                denyLoginWhileStorageIsUnavailable();
+            } else {
+                getServer().getPluginManager().disablePlugin(this);
+            }
+        }
     }
 
-    /**
-     * {@inheritDoc}
-     */
-    @Override
-    public final void onEnable() {
-        super.onEnable();
+    private void denyLoginWhileStorageIsUnavailable() {
+        String reason = "InventoryNexus profile storage is unavailable. Contact a server administrator.";
+        getServer().getPluginManager().registerEvents(new Listener() {
+            @EventHandler(priority = EventPriority.MONITOR)
+            public void preLogin(AsyncPlayerPreLoginEvent event) {
+                if (event.getLoginResult() == AsyncPlayerPreLoginEvent.Result.ALLOWED) {
+                    event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, reason);
+                }
+            }
 
-        initializeDependencyInjection(new MultiverseInventoriesPluginBinder(this));
-        Logging.setDebugLevel(coreConfig.get().getGlobalDebug());
-        ProfileTypes.init(this);
-        Sharables.init(this);
-        Perm.register(this);
-        ItemStackConverter.init(this);
-        Logging.fine("ItemStackConverter is using byte serialization: " + ItemStackConverter.hasByteSerializeSupport());
-        this.reloadConfig();
-        inventoriesConfig.get().save().onFailure(e -> Logging.severe("Failed to save config file!"));
-
-        // Register Stuff
-        this.registerDynamicListeners(MVInvListener.class);
-        this.setUpLocales();
-        this.registerCommands();
-        this.registerDestinations();
-
-        // Init other extensions
-        this.hookLuckPerms();
-        this.loadPlaceholderApiIntegration();
-        this.setupMetrics();
-        this.dupingPatch = InventoriesDupingPatch.enableDupingPatch(this);
-        this.playerNamesMapperProvider.get().loadMap();
-
-        // Init api
-        MultiverseInventoriesApi.init(this);
-
-        Logging.config("Version %s (API v%s) Enabled - By %s",
-                this.getDescription().getVersion(), getVersionAsNumber(), StringFormatter.joinAnd(this.getDescription().getAuthors()));
+            @EventHandler
+            public void join(PlayerJoinEvent event) {
+                event.getPlayer().kickPlayer(reason);
+            }
+        }, this);
+        getServer().getOnlinePlayers().forEach(player -> player.kickPlayer(reason));
+        getLogger().severe("Player logins are closed until InventoryNexus storage starts successfully.");
     }
 
-    /**
-     * {@inheritDoc}
-     */
+    private boolean checkLegacyInstallation() {
+        var predecessors = List.of("PlayerNexus", "Multiverse-Inventories");
+        for (String predecessor : predecessors) {
+            if (getServer().getPluginManager().getPlugin(predecessor) != null) {
+                getLogger().severe(predecessor + " is installed. Remove its JAR before enabling InventoryNexus.");
+                return false;
+            }
+        }
+        if (!new File(getDataFolder(), InventoriesConfig.CONFIG_FILENAME).isFile()) {
+            for (String predecessor : predecessors) {
+                if (new File(getDataFolder().getParentFile(), predecessor).isDirectory()) {
+                    getLogger().severe(predecessor + " data was found. Copy and validate your current plugin data in the InventoryNexus folder before enabling it.");
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     @Override
     public void onDisable() {
-        super.onDisable();
-
-        List<CompletableFuture<?>> futures = new ArrayList<>();
-        for (final Player player : getServer().getOnlinePlayers()) {
-            SingleShareWriter.of(this, player, Sharables.LAST_LOCATION).write(player.getLocation().clone());
-            futures.add(new WriteOnlyShareHandler(this, player).handleSharing());
-            if (inventoriesConfig.get().getApplyPlayerdataOnJoin()) {
-                futures.add(profileDataSource.get()
-                        .modifyGlobalProfile(
-                                GlobalProfileKey.of(player),
-                                profile -> profile.setLoadOnLogin(true)
-                        ));
-            }
-        }
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-        MultiverseInventoriesApi.shutdown();
-        this.dupingPatch.disable();
-        this.shutdownDependencyInjection();
-        Logging.info("- Disabled");
-        Logging.shutdown();
-    }
-
-    private void registerCommands() {
-        Try.run(() -> {
-            mvInvCommandCompletion.get();
-            mvInvCommandContexts.get();
-            mvInvCommandConditions.get();
-            mvInvCommandPermissions.get();
-        }).onFailure(e -> {
-            Logging.warning("Failed to register command completers: %s", e.getMessage());
-        });
-        registerCommands(InventoriesCommand.class);
-    }
-
-    private void registerDestinations() {
-        destinationsProvider.get().registerDestination(serviceLocator.getService(LastLocationDestination.class));
-    }
-
-    private void hookLuckPerms() {
-        Try.run(() -> Class.forName("net.luckperms.api.LuckPerms"))
-                .onFailure(e -> Logging.fine("Luckperms is not installed!"))
-                .andThenTry(() -> {
-                    Logging.fine("Found luckperms!");
-                    serviceLocator.getService(WorldGroupContextCalculator.class);
-                });
-    }
-
-    /**
-     * Setup placeholder api hook
-     */
-    private void loadPlaceholderApiIntegration() {
-        if (!inventoriesConfig.get().getRegisterPapiHook()) {
+        if (serviceLocator == null) {
             return;
         }
-        if (Bukkit.getPluginManager().getPlugin("PlaceholderAPI") != null) {
-            Try.run(() -> serviceLocator.getService(PlaceholderExpansionHook.class))
-                    .onFailure(e -> {
-                        Logging.severe("Failed to load PlaceholderAPI integration.");
-                        e.printStackTrace();
-                    });
+        try {
+            if (ready) {
+                saveOnlinePlayers();
+            }
+        } finally {
+            ready = false;
+            MultiverseInventoriesApi.shutdown();
+            if (dupingPatch != null) {
+                dupingPatch.disable();
+            }
+            if (commandManager != null) {
+                commandManager.unregisterCommands();
+            }
+            try {
+                if (storage != null) {
+                    storage.close();
+                }
+            } finally {
+                serviceLocator.close();
+            }
+            serviceLocator = null;
+            ConfigurationSerialization.unregisterClass(UnloadedWorldLocation.class);
+            ConfigurationSerialization.unregisterClass(RespawnLocation.class);
+            Logging.shutdown();
         }
     }
 
-    /**
-     * Setup bstats Metrics.
-     */
-    private void setupMetrics() {
-        Try.of(() -> metricsConfiguratorProvider.get())
-                .onFailure(e -> {
-                    Logging.severe("Failed to setup metrics");
-                    e.printStackTrace();
+    private void saveOnlinePlayers() {
+        var config = getService(InventoriesConfig.class);
+        var data = getService(ProfileDataSource.class);
+        var history = getService(InventoryHistory.class);
+        List<CompletableFuture<?>> writes = new ArrayList<>();
+        for (Player player : getServer().getOnlinePlayers()) {
+            history.capture(player, HistoryTrigger.SHUTDOWN);
+            writes.add(SingleShareWriter.of(this, player, Sharables.LAST_LOCATION)
+                    .write(player.getLocation().clone(), true));
+            writes.add(new WriteOnlyShareHandler(this, player).handleSharing());
+            if (config.getApplyPlayerdataOnJoin()) {
+                writes.add(data.modifyGlobalProfile(GlobalProfileKey.of(player), profile -> profile.setLoadOnLogin(true)));
+            }
+        }
+        CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new)).join();
+    }
+
+    private void registerOptionalIntegrations() {
+        var config = getService(InventoriesConfig.class);
+        multiverseStatus = activateIntegration("Multiverse-Core", config.isIntegrationEnabled("multiverse"), () -> {
+            if (config.getCoordinateMultiverseGameMode()) {
+                worldGameModeEnforcer = MultiverseIntegration.worldGameModeEnforcer();
+            }
+            if (!config.getRegisterMultiverseLastLocation()) {
+                return "Enabled without ll: destination";
+            }
+            MultiverseIntegration.register(this);
+            return "Enabled with ll: destination";
+        });
+        luckPermsStatus = activateIntegration("LuckPerms", config.isIntegrationEnabled("luckperms"), () -> {
+            getService(WorldGroupContextCalculator.class);
+            return "Enabled";
+        });
+        placeholderStatus = activateIntegration("PlaceholderAPI",
+                config.isIntegrationEnabled("placeholderapi") && config.getRegisterPapiHook(), () -> {
+                    if (!getService(PlaceholderExpansionHook.class).register()) {
+                        throw new IllegalStateException("Placeholder expansion was rejected");
+                    }
+                    return "Enabled";
                 });
     }
 
-    /**
-     * {@inheritDoc}
-     */
-    @Override
-    public double getTargetCoreVersion() {
-        return TARGET_CORE_API_VERSION;
+    private String activateIntegration(String dependency, boolean enabled, java.util.function.Supplier<String> activate) {
+        if (!enabled) {
+            return "Disabled in configuration";
+        }
+        if (!getServer().getPluginManager().isPluginEnabled(dependency)) {
+            return "Unavailable";
+        }
+        try {
+            return activate.get();
+        } catch (RuntimeException | LinkageError error) {
+            getLogger().log(Level.WARNING, dependency + " integration could not initialize", error);
+            return "Initialization failed";
+        }
     }
 
-    /**
-     * Nulls the config object and reloads a new one, also resetting the world groups in memory.
-     */
+    public String getIntegrationStatus() {
+        var config = getService(InventoriesConfig.class);
+        String vault = activateIntegration("Vault", config.isIntegrationEnabled("vault"), () ->
+                VaultIntegration.hasProvider() ? "Enabled" : "No economy provider");
+        return "Multiverse-Core: " + multiverseStatus + " | LuckPerms: " + luckPermsStatus
+                + " | PlaceholderAPI: " + placeholderStatus + " | Vault: " + vault;
+    }
+
+    public void enforceDestinationGameMode(Player player) {
+        if (worldGameModeEnforcer != null) {
+            try {
+                worldGameModeEnforcer.accept(player);
+            } catch (RuntimeException | LinkageError error) {
+                worldGameModeEnforcer = null;
+                getLogger().log(Level.WARNING, "Multiverse game-mode coordination failed. Using native transitions.", error);
+            }
+        }
+    }
+
+    public PluginServiceLocator getServiceLocator() {
+        return serviceLocator;
+    }
+
+    public StorageRuntime getStorageRuntime() {
+        return storage;
+    }
+
+    private <T> T getService(Class<T> type) {
+        return serviceLocator.getService(type);
+    }
+
+    @Override
+    public FileConfiguration getConfig() {
+        return serviceLocator == null ? super.getConfig() : getService(InventoriesConfig.class).getConfig();
+    }
+
     @Override
     public void reloadConfig() {
-        try {
-            Logging.setDebugLevel(coreConfig.get().getGlobalDebug());
-
-            inventoriesConfig.get().load().onFailure(e -> {
-                Logging.severe("Failed to load config file!");
-                Logging.severe(e.getMessage());
-            });
-            worldGroupManager.get().load().onFailure(e -> {
-                Logging.severe("Failed to load world groups!");
-                Logging.severe(e.getMessage());
-            });
-            profileContainerStoreProvider.get().clearCache();
-
-            if (profileDataSource.get() != null) {
-                profileCacheManager.get().clearAllCache();
-            }
-
-            Logging.fine("Reloaded all config and groups!");
-        } catch (Exception e) {  // Catch errors loading the config file and exit out if found.
-            Logging.severe("Encountered an error while loading the configuration file. Disabling...");
-            Logging.severe(e.getMessage());
-            Bukkit.getPluginManager().disablePlugin(this);
-            return;
+        var config = getService(InventoriesConfig.class);
+        var previous = config.getConfig().getConfigurationSection("storage");
+        var storageSettings = previous == null ? java.util.Map.of() : previous.getValues(true);
+        config.load().get();
+        var reloaded = config.getConfig().getConfigurationSection("storage");
+        if (reloaded != null && !storageSettings.equals(reloaded.getValues(true))) {
+            getLogger().info("Storage configuration is applied after a full server restart.");
         }
-
-        this.getServer().getScheduler().runTaskLater(this, () -> {
-            // Create initial World Group for first run IF NO GROUPS EXIST
-            if (inventoriesConfig.get().getFirstRun()) {
-                Logging.info("First run!");
-                if (worldGroupManager.get().getGroups().isEmpty()) {
-                    worldGroupManager.get().createDefaultGroup();
-                }
-
-                inventoriesConfig.get().setFirstRun(false);
-                inventoriesConfig.get().save();
-            }
-            worldGroupManager.get().checkForConflicts()
-                    .sendConflictIssue(commandManagerProvider.get().getConsoleCommandIssuer());
-        }, 1L);
+        loadGroups();
+        getService(PlayerInventoryCheckpoints.class).reschedule();
+        finishGroupLoad();
     }
 
-    /**
-     * {@inheritDoc}
-     */
-    @NotNull
-    @Override
-    public Logger getLogger() {
-        return Logging.getLogger();
+    private void loadGroups() {
+        getService(WorldGroupManager.class).load().get();
+        getService(ProfileContainerStoreProvider.class).clearCache();
+        getService(ProfileCacheManager.class).clearAllCache();
+    }
+
+    private void finishGroupLoad() {
+        getServer().getScheduler().runTask(this, () -> {
+            if (!ready) {
+                return;
+            }
+            var config = getService(InventoriesConfig.class);
+            var groups = getService(WorldGroupManager.class);
+            if (config.getFirstRun()) {
+                if (groups.getGroups().isEmpty()) {
+                    groups.createDefaultGroup();
+                }
+                config.setFirstRun(false).get();
+                config.save().get();
+            }
+            groups.checkForConflicts().sendConflictIssue(commandManager.getConsoleCommandIssuer());
+        });
     }
 }

@@ -8,9 +8,6 @@ import org.bukkit.inventory.ItemStack
 import org.bukkit.potion.PotionEffect
 import org.bukkit.potion.PotionEffectType
 import org.junit.jupiter.api.Test
-import org.mvplugins.multiverse.core.utils.CoreLogging
-import org.mvplugins.multiverse.core.world.WorldManager
-import org.mvplugins.multiverse.core.world.options.CreateWorldOptions
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType
@@ -30,22 +27,18 @@ import kotlin.test.assertTrue
 
 class FilePerformanceTest : TestWithMockBukkit() {
 
-    private lateinit var worldManager: WorldManager
     private lateinit var profileDataSource: ProfileDataSource
     private lateinit var profileCacheManager: ProfileCacheManager
 
     @BeforeTest
     fun setUp() {
-        worldManager = serviceLocator.getActiveService(WorldManager::class.java).takeIf { it != null } ?: run {
-            throw IllegalStateException("WorldManager is not available as a service") }
         profileDataSource = serviceLocator.getService(ProfileDataSource::class.java).takeIf { it != null } ?: run {
             throw IllegalStateException("ProfileDataSource is not available as a service") }
         profileCacheManager = serviceLocator.getService(ProfileCacheManager::class.java).takeIf { it != null } ?: run {
             throw IllegalStateException("ProfileCacheManager is not available as a service") }
-        CoreLogging.setDebugLevel(0);
         Logging.setDebugLevel(0)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world2")).isSuccess)
+        server.addSimpleWorld("world")
+        server.addSimpleWorld("world2")
     }
 
     @Test

@@ -1,10 +1,10 @@
 package org.mvplugins.multiverse.inventories.util;
 
 import org.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.core.locale.message.Message;
-import org.mvplugins.multiverse.core.locale.message.MessageReplacement;
-import org.mvplugins.multiverse.external.acf.locales.MessageKey;
-import org.mvplugins.multiverse.external.acf.locales.MessageKeyProvider;
+import org.mvplugins.multiverse.inventories.internal.locale.message.Message;
+import org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement;
+import co.aikar.locales.MessageKey;
+import co.aikar.locales.MessageKeyProvider;
 
 import java.util.Locale;
 

@@ -4,18 +4,19 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.ApiStatus;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
+import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
+import org.mvplugins.multiverse.inventories.history.InventoryHistory;
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
 
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 @ApiStatus.Experimental
-public sealed abstract class BulkEditAction<K extends GlobalProfileKey> permits GlobalProfileClearAction, PlayerFileAction, PlayerProfileAction {
+public sealed abstract class BulkEditAction<K> permits GlobalProfileClearAction, PlayerScopeAction, PlayerProfileAction {
 
     protected final MultiverseInventories inventories;
     protected final ProfileDataSource profileDataSource;
@@ -30,15 +31,18 @@ public sealed abstract class BulkEditAction<K extends GlobalProfileKey> permits 
     public CompletableFuture<BulkEditResult> execute() {
         BulkEditResult bulkEditResult = new BulkEditResult();
         List<K> targetKeys = aggregateKeys();
-        Set<Player> onlinePlayers = new HashSet<>();
+        Set<Player> onlinePlayers = java.util.concurrent.ConcurrentHashMap.newKeySet();
         return CompletableFuture.allOf(targetKeys.stream()
                 .map(key -> {
-                    Player player = key.getOnlinePlayer();
-                    if (player != null && isOnlinePlayerAffected(key, player)) {
-                        onlinePlayers.add(player);
-                    }
+                    Player player = playerKey(key).getOnlinePlayer();
+                    boolean refresh = player != null && isOnlinePlayerAffected(key, player);
                     return performAction(key)
-                            .thenRun(bulkEditResult::incrementSuccess)
+                            .thenRun(() -> {
+                                bulkEditResult.incrementSuccess();
+                                if (refresh) {
+                                    onlinePlayers.add(player);
+                                }
+                            })
                             .exceptionally(throwable -> {
                                 bulkEditResult.incrementFailure();
                                 throwable.printStackTrace();
@@ -47,8 +51,13 @@ public sealed abstract class BulkEditAction<K extends GlobalProfileKey> permits 
                 })
                 .toArray(CompletableFuture[]::new))
                 .thenRun(() ->
-                        Bukkit.getScheduler().runTask(inventories, () ->
-                                onlinePlayers.forEach(this::updateOnlinePlayerNow)))
+                        Bukkit.getScheduler().runTask(inventories, () -> {
+                            var history = inventories.getServiceLocator().getService(InventoryHistory.class);
+                            onlinePlayers.forEach(player -> {
+                                history.capture(player, HistoryTrigger.ADMIN_EDIT);
+                                updateOnlinePlayerNow(player);
+                            });
+                        }))
                 .thenApply(ignore -> bulkEditResult);
     }
 
@@ -56,8 +65,10 @@ public sealed abstract class BulkEditAction<K extends GlobalProfileKey> permits 
 
     protected abstract CompletableFuture<Void> performAction(K key);
 
+    protected abstract GlobalProfileKey playerKey(K key);
+
     protected boolean isOnlinePlayerAffected(K key, Player player) {
-        return key.getPlayerUUID().equals(player.getUniqueId());
+        return playerKey(key).getPlayerUUID().equals(player.getUniqueId());
     }
 
     protected abstract void updateOnlinePlayerNow(Player player);

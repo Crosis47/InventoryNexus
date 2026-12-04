@@ -1,15 +1,15 @@
 package org.mvplugins.multiverse.inventories.command;
 
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.MVCommandManager;
-import org.mvplugins.multiverse.external.acf.commands.BukkitCommandExecutionContext;
-import org.mvplugins.multiverse.external.acf.commands.BukkitCommandIssuer;
-import org.mvplugins.multiverse.external.acf.commands.BukkitConditionContext;
-import org.mvplugins.multiverse.external.acf.commands.CommandConditions;
-import org.mvplugins.multiverse.external.acf.commands.ConditionContext;
-import org.mvplugins.multiverse.external.acf.commands.ConditionFailedException;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandManager;
+import co.aikar.commands.BukkitCommandExecutionContext;
+import co.aikar.commands.BukkitCommandIssuer;
+import co.aikar.commands.BukkitConditionContext;
+import co.aikar.commands.CommandConditions;
+import co.aikar.commands.ConditionContext;
+import co.aikar.commands.ConditionFailedException;
+import jakarta.inject.Inject;
+import org.jetbrains.annotations.NotNull;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;

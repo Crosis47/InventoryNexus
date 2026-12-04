@@ -2,7 +2,6 @@ package org.mvplugins.multiverse.inventories.share;
 
 import org.mvplugins.multiverse.inventories.MultiverseInventoriesApi;
 import org.mvplugins.multiverse.inventories.util.ItemStackConverter;
-import org.mvplugins.multiverse.inventories.util.MinecraftTools;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
 
@@ -39,7 +38,7 @@ abstract class InventorySerializer implements SharableSerializer<ItemStack[]> {
     private ItemStack[] unmapSlots(Object obj) {
         ItemStack[] inventory = new ItemStack[getInventorySize()];
         if (!(obj instanceof Map invMap)) {
-            return MinecraftTools.fillWithAir(inventory);
+            throw new IllegalArgumentException("Expected stored inventory slots");
         }
         for (int i = 0; i < inventory.length; i++) {
             Object value = invMap.get(Integer.toString(i));

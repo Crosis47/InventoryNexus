@@ -1,27 +1,17 @@
 package org.mvplugins.multiverse.inventories.profile;
 
 import com.dumptruckman.minecraft.util.Logging;
-import com.google.common.base.Strings;
-import net.minidev.json.JSONObject;
-import net.minidev.json.JSONValue;
-import net.minidev.json.parser.JSONParser;
+import io.vavr.control.Option;
+import jakarta.inject.Inject;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jakarta.inject.Provider;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.external.vavr.control.Option;
-import org.mvplugins.multiverse.external.vavr.control.Try;
-import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
 
-import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public final class PlayerNamesMapper {
@@ -35,134 +25,130 @@ public final class PlayerNamesMapper {
         return instance;
     }
 
-    private static final String FILENAME = "playernames.json";
-
-    private final AsyncFileIO asyncFileIO;
-    private final Provider<ProfileDataSource> profileDataSourceProvider;
-    private final Provider<ProfileCacheManager> profileCacheManagerProvider;
-
-    private final File playerNamesFile;
-    private final Map<String, GlobalProfileKey> playerNamesMap;
-    private final Map<UUID, GlobalProfileKey> playerUUIDMap;
-
-    private Map<String, Object> playerNamesJson;
+    private final ProfileStorage storage;
+    private final Map<String, GlobalProfileKey> byName = new HashMap<>();
+    private final Map<UUID, GlobalProfileKey> byId = new HashMap<>();
+    private CompletableFuture<Void> pendingSave = CompletableFuture.completedFuture(null);
+    private boolean loaded;
+    private boolean dirty;
 
     @Inject
-    private PlayerNamesMapper(
-            @NotNull MultiverseInventories inventories,
-            @NotNull AsyncFileIO asyncFileIO,
-            @NotNull Provider<ProfileDataSource> profileDataSourceProvider,
-            @NotNull Provider<ProfileCacheManager> profileCacheManagerProvider
-    ) {
-        this.asyncFileIO = asyncFileIO;
-        this.profileDataSourceProvider = profileDataSourceProvider;
-        this.profileCacheManagerProvider = profileCacheManagerProvider;
-
-        this.playerNamesFile = new File(inventories.getDataFolder(), FILENAME);
-        this.playerNamesMap = new ConcurrentHashMap<>();
-        this.playerUUIDMap = new ConcurrentHashMap<>();
-
+    PlayerNamesMapper(ProfileStorage storage) {
+        this.storage = storage;
         instance = this;
     }
 
     public void loadMap() {
         Logging.config("Loading player names map...");
-        playerNamesMap.clear();
-        playerUUIDMap.clear();
-        if (playerNamesFile.exists()) {
-            loadFromPlayerNamesFile();
-        } else {
-            buildPlayerNamesMap();
+        Map<UUID, String> saved = storage.readPlayerNames().join();
+        if (saved.isEmpty()) {
+            saved = rebuildIndex();
+            storage.writePlayerNames(saved).join();
+        }
+        synchronized (this) {
+            byName.clear();
+            byId.clear();
+            saved.forEach(this::recordName);
+            dirty = false;
+            pendingSave = CompletableFuture.completedFuture(null);
+            loaded = true;
         }
     }
 
-    private void loadFromPlayerNamesFile() {
-        try (FileReader fileReader = new FileReader(playerNamesFile)) {
-            playerNamesJson = new ConcurrentHashMap<>((JSONObject) new JSONParser(JSONParser.DEFAULT_PERMISSIVE_MODE).parse(fileReader));
-            if (playerNamesJson.isEmpty()) {
-                buildPlayerNamesMap();
-                return;
-            }
-            playerNamesJson.forEach((String uuidStr, Object name) -> Try.of(() -> UUID.fromString(uuidStr))
-                    .onSuccess(uuid -> {
-                        String playerName = String.valueOf(name);
-                        GlobalProfileKey globalProfileKey = GlobalProfileKey.of(uuid, playerName);
-                        playerNamesMap.put(playerName, globalProfileKey);
-                        playerUUIDMap.put(uuid, globalProfileKey);
-                    })
-                    .onFailure(throwable -> {
-                        Logging.warning("Not a valid UUID: %s", uuidStr);
-                        Logging.warning(throwable.getMessage());
-                    }));
-        } catch (Exception e) {
-            Logging.warning("Could not load player names map. Rebuilding instead...");
-            e.printStackTrace();
-            buildPlayerNamesMap();
+    private Map<UUID, String> rebuildIndex() {
+        Logging.info("Generating player names map from global profiles...");
+        Map<UUID, String> names = new HashMap<>();
+        for (UUID id : storage.listGlobalPlayerIds().join()) {
+            storage.readGlobalProfile(GlobalProfileKey.of(id, "")).join()
+                    .filter(profile -> !profile.getLastKnownName().isBlank())
+                    .ifPresent(profile -> names.put(id, profile.getLastKnownName()));
+        }
+        return Map.copyOf(names);
+    }
+
+    synchronized CompletableFuture<Void> saveObservedNames() {
+        if (!loaded) {
+            return CompletableFuture.failedFuture(new IllegalStateException("Player names mapper has not been loaded yet."));
+        }
+        // A failed index write is retried on the next metadata update.
+        if (dirty) {
+            Map<UUID, String> snapshot = new HashMap<>();
+            byId.forEach((id, key) -> snapshot.put(id, key.getPlayerName()));
+            dirty = false;
+            pendingSave = storage.writePlayerNames(Map.copyOf(snapshot)).whenComplete((ignored, failure) -> {
+                if (failure != null) {
+                    synchronized (this) {
+                        dirty = true;
+                    }
+                }
+            });
+        }
+        return pendingSave;
+    }
+
+    synchronized CompletableFuture<Void> remember(UUID uuid, String name) {
+        observeFirstName(uuid, name);
+        return saveObservedNames();
+    }
+
+    synchronized CompletableFuture<Void> saveChangedName(UUID uuid, String previousName, String name) {
+        var current = byId.get(uuid);
+        if (current == null || current.getPlayerName().equals(previousName)) {
+            observeName(uuid, name);
+        }
+        return saveObservedNames();
+    }
+
+    synchronized void observeFirstName(UUID uuid, String name) {
+        if (!byId.containsKey(uuid)) {
+            observeName(uuid, name);
         }
     }
 
-    private void buildPlayerNamesMap() {
-        Logging.info("Generating player names map... This may take a while.");
-        playerNamesJson = new ConcurrentHashMap<>();
-
-        ProfileDataSource profileDataSource = profileDataSourceProvider.get();
-        CompletableFuture[] futures = profileDataSource.listGlobalProfileUUIDs().stream()
-                .map(uuid -> profileDataSource.getGlobalProfile(GlobalProfileKey.of(uuid, ""))
-                        .thenAccept(globalProfile -> setPlayerName(uuid, globalProfile.getLastKnownName())))
-                .toArray(CompletableFuture[]::new);
-        CompletableFuture.allOf(futures).thenCompose(ignore -> savePlayerNames()).join();
-        profileCacheManagerProvider.get().clearAllGlobalProfileCaches();
-        Logging.info("Generated player names map.");
-    }
-
-    boolean setPlayerName(UUID uuid, String name) {
-        if (playerNamesJson == null) {
-            throw new IllegalStateException("Player names mapper has not been loaded yet.");
+    private void recordName(UUID uuid, String name) {
+        checkAvailable(uuid, name);
+        GlobalProfileKey previous = byId.get(uuid);
+        if (previous != null && previous.getPlayerName().equals(name)) {
+            return;
         }
-        if (Strings.isNullOrEmpty(name)) {
-            return false;
+        var key = GlobalProfileKey.of(uuid, name);
+        byId.put(uuid, key);
+        if (previous != null) {
+            byName.remove(normalize(previous.getPlayerName()), previous);
         }
-        if (getKey(name).filter(g -> g.getPlayerUUID().equals(uuid)).isDefined()) {
-            return false;
+        byName.put(normalize(name), key);
+        dirty = true;
+    }
+
+    synchronized void observeName(UUID uuid, String name) {
+        if (name != null && !name.isBlank() && !name.equals(uuid.toString())) {
+            recordName(uuid, name);
         }
-
-        Logging.finer("Setting player name mapping for %s to %s", uuid, name);
-        GlobalProfileKey globalProfileKey = GlobalProfileKey.of(uuid, name);
-
-        // Handle remove of old playername
-        Object oldName = playerNamesJson.put(uuid.toString(), name);
-        playerNamesMap.remove(String.valueOf(oldName));
-
-        playerNamesMap.put(name, globalProfileKey);
-        playerUUIDMap.put(uuid, globalProfileKey);
-        return true;
     }
 
-    CompletableFuture<Void> savePlayerNames() {
-        if (playerNamesJson == null) {
-            throw new IllegalStateException("Player names mapper has not been loaded yet.");
+    public synchronized void checkAvailable(UUID uuid, String name) {
+        if (name == null || name.isBlank()) {
+            return;
         }
-        return asyncFileIO.queueFileAction(playerNamesFile, () -> {
-            Logging.finer("Saving player names map...");
-            try (FileWriter fileWriter = new FileWriter(playerNamesFile)) {
-                fileWriter.write(JSONValue.toJSONString(playerNamesJson));
-                Logging.finer("Saving player names map... Done!");
-            } catch (Exception e) {
-                Logging.severe("Could not save player names map.");
-                e.printStackTrace();
-            }
-        });
+        var existing = byName.get(normalize(name));
+        if (existing != null && !existing.getPlayerUUID().equals(uuid)) {
+            throw new IllegalStateException("The JSON profile name " + name + " is already associated with UUID " + existing.getPlayerUUID());
+        }
     }
 
-    public Option<GlobalProfileKey> getKey(String playerName) {
-        return Option.of(playerNamesMap.get(playerName));
+    private static String normalize(String name) {
+        return name.toLowerCase(Locale.ROOT);
     }
 
-    public Option<GlobalProfileKey> getKey(UUID playerUUID) {
-        return Option.of(playerUUIDMap.get(playerUUID));
+    public synchronized Option<GlobalProfileKey> getKey(String playerName) {
+        return Option.of(playerName == null ? null : byName.get(normalize(playerName)));
     }
 
-    public List<GlobalProfileKey> getKeys() {
-        return playerNamesMap.values().stream().toList();
+    public synchronized Option<GlobalProfileKey> getKey(UUID playerUUID) {
+        return Option.of(byId.get(playerUUID));
+    }
+
+    public synchronized List<GlobalProfileKey> getKeys() {
+        return List.copyOf(byName.values());
     }
 }

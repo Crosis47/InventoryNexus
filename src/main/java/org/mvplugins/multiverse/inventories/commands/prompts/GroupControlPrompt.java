@@ -2,8 +2,8 @@ package org.mvplugins.multiverse.inventories.commands.prompts;
 
 import org.bukkit.ChatColor;
 import org.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
-import org.mvplugins.multiverse.core.locale.message.Message;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import org.mvplugins.multiverse.inventories.internal.locale.message.Message;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.bukkit.conversations.ConversationContext;
 import org.bukkit.conversations.Prompt;

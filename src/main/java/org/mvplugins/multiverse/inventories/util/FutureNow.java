@@ -1,7 +1,5 @@
 package org.mvplugins.multiverse.inventories.util;
 
-import com.dumptruckman.minecraft.util.Logging;
-
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -14,9 +12,13 @@ public final class FutureNow {
     public static <T> T get(CompletableFuture<T> future) {
         try {
             return future.get(TIMEOUT, TimeUnit.NANOSECONDS);
-        } catch (InterruptedException | ExecutionException | TimeoutException e) {
-            Logging.severe("Could not get future as it timed out: " + future);
-            throw new RuntimeException(e);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new java.util.concurrent.CompletionException("Interrupted while waiting for a profile operation", error);
+        } catch (TimeoutException error) {
+            throw new java.util.concurrent.CompletionException("Profile operation exceeded the wait timeout", error);
+        } catch (ExecutionException error) {
+            throw new java.util.concurrent.CompletionException(error.getCause());
         }
     }
 }

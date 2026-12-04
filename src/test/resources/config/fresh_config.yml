@@ -1,4 +1,35 @@
+storage:
+  type: json
+  mariadb:
+    setup: open
+    host: localhost
+    port: 3306
+    database: inventorynexus
+    username: inventorynexus
+    password: ''
+    table-prefix: in_
+    verify-tls: true
+    pool-size: 4
+    connection-timeout-ms: 5000
+    query-timeout-seconds: 5
+    queue-capacity: 256
+
+history:
+  enabled: false
+  snapshot-interval-seconds: 30
+  retention:
+    snapshot-hours: 48
+    cleanup-interval-minutes: 60
+  triggers:
+    world-change: true
+    gamemode-change: true
+    death: true
+    disconnect: true
+    shutdown: true
+    admin-edit: true
+
 share-handling:
+  gamemode-shares: []
   enable-bypass-permissions: false
   enable-gamemode-share-handling: false
   default-ungrouped-worlds: false
@@ -13,6 +44,7 @@ sharables:
 
 performance:
   apply-playerdata-on-join: false
+  inventory-checkpoint-interval-seconds: 300
   always-write-world-profile: true
   preload-data-on-join:
     worlds: []
@@ -34,3 +66,15 @@ misc:
 
 first-run: true
 version: 5.0
+
+integrations:
+  multiverse:
+    enabled: true
+    register-last-location-destination: true
+    coordinate-world-gamemode: true
+  luckperms:
+    enabled: true
+  placeholderapi:
+    enabled: true
+  vault:
+    enabled: true

@@ -6,9 +6,9 @@ import org.bukkit.event.player.PlayerAdvancementDoneEvent;
 import org.bukkit.event.player.PlayerRecipeDiscoverEvent;
 import org.bukkit.event.server.PluginEnableEvent;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.dynamiclistener.annotations.EventMethod;
-import org.mvplugins.multiverse.core.utils.ReflectHelper;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
+import org.mvplugins.multiverse.inventories.internal.dynamiclistener.annotations.EventMethod;
+import org.mvplugins.multiverse.inventories.internal.utils.ReflectHelper;
+import jakarta.inject.Inject;
 import org.mvplugins.multiverse.inventories.handleshare.PlayerShareHandlingState;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 

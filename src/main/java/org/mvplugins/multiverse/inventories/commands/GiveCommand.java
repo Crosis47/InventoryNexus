@@ -9,17 +9,19 @@ import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
-import org.mvplugins.multiverse.core.utils.REPatterns;
-import org.mvplugins.multiverse.core.world.MultiverseWorld;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandCompletion;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandPermission;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Description;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Subcommand;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Syntax;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import org.mvplugins.multiverse.inventories.internal.utils.REPatterns;
+import org.mvplugins.multiverse.inventories.command.ProfileWorld;
+import co.aikar.commands.annotation.CommandCompletion;
+import co.aikar.commands.annotation.CommandPermission;
+import co.aikar.commands.annotation.Description;
+import co.aikar.commands.annotation.Subcommand;
+import co.aikar.commands.annotation.Syntax;
+import jakarta.inject.Inject;
+import io.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
+import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
+import org.mvplugins.multiverse.inventories.history.InventoryHistory;
 import org.mvplugins.multiverse.inventories.handleshare.SingleShareReader;
 import org.mvplugins.multiverse.inventories.handleshare.SingleShareWriter;
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
@@ -33,7 +35,7 @@ import org.mvplugins.multiverse.inventories.util.PlayerStats;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
+import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 @Service
 final class GiveCommand extends InventoriesCommand {
@@ -52,7 +54,7 @@ final class GiveCommand extends InventoriesCommand {
 
     // TODO Better offline player parsing
     @Subcommand("give")
-    @CommandPermission("multiverse.inventories.give")
+    @CommandPermission("inventorynexus.give")
     @CommandCompletion("@players " +
             "@mvworlds:scope=both " +
             "@mvinvprofiletypes:checkPermissions=@mvinv-gamemode-profile-true|@materials:checkPermissions=@mvinv-gamemode-profile-false " +
@@ -68,7 +70,7 @@ final class GiveCommand extends InventoriesCommand {
             OfflinePlayer player,
 
             @Syntax("<world>")
-            MultiverseWorld world,
+            ProfileWorld world,
 
             @Syntax("[gamemode]")
             ProfileType profileType,
@@ -85,18 +87,19 @@ final class GiveCommand extends InventoriesCommand {
         // Giving online player in same world
         Player onlinePlayer = player.getPlayer();
         if (onlinePlayer != null
-                && world.getName().equals(onlinePlayer.getWorld().getName())
+                && world.name().equals(onlinePlayer.getWorld().getName())
                 && ProfileTypes.forPlayer(onlinePlayer).equals(profileType)) {
+            inventories.getServiceLocator().getService(InventoryHistory.class).capture(onlinePlayer, HistoryTrigger.ADMIN_EDIT);
             onlinePlayer.getInventory().addItem(itemStack);
             issuer.sendInfo(MVInvi18n.GIVE_SUCCESS,
                     replace("{player}").with(player.getName()),
                     replace("{amount}").with(itemStack.getAmount()),
                     replace("{item}").with(itemStack),
-                    replace("{world}").with(world.getName()));
+                    replace("{world}").with(world.name()));
             return;
         }
 
-        SingleShareReader.of(inventories, player, world.getName(), profileType, Sharables.INVENTORY)
+        SingleShareReader.of(inventories, player, world.name(), profileType, Sharables.INVENTORY)
                 .read()
                 .thenCompose(inventory -> updatePlayerInventory(issuer, player, world, profileType, inventory, itemStack))
                 .exceptionally(throwable -> {
@@ -152,13 +155,13 @@ final class GiveCommand extends InventoriesCommand {
     private CompletableFuture<Void> updatePlayerInventory(
             MVCommandIssuer issuer,
             OfflinePlayer player,
-            MultiverseWorld world,
+            ProfileWorld world,
             ProfileType profileType,
             @Nullable ItemStack[] inventory,
             @NotNull ItemStack itemStack
     ) {
         putItemInInventory(inventory, itemStack);
-        return SingleShareWriter.of(inventories, player, world.getName(), profileType, Sharables.INVENTORY)
+        return SingleShareWriter.of(inventories, player, world.name(), profileType, Sharables.INVENTORY)
                 .write(inventory, true)
                 .thenCompose(ignore -> player.isOnline()
                         ? CompletableFuture.completedFuture(null)
@@ -167,7 +170,7 @@ final class GiveCommand extends InventoriesCommand {
                         replace("{player}").with(player.getName()),
                         replace("{amount}").with(itemStack.getAmount()),
                         replace("{item}").with(itemStack.getI18NDisplayName()),
-                        replace("{world}").with(world.getName())));
+                        replace("{world}").with(world.name())));
     }
 
     private void putItemInInventory(@Nullable ItemStack[] inventory, @NotNull ItemStack itemStack) {

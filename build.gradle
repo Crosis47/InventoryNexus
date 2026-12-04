@@ -1,97 +1,137 @@
 plugins {
-    id 'checkstyle'
-    id 'org.mvplugins.multiverse-plugin' version '1.2.2'
+    id 'java'
+    id 'org.jetbrains.kotlin.jvm' version '2.0.21'
+    id 'com.gradleup.shadow' version '8.3.5'
 }
 
-group = 'org.mvplugins.multiverse.inventories'
-description = 'Multiverse-Inventories'
+group = 'io.github.crosis47'
+version = providers.gradleProperty('inventoryNexusVersion').getOrElse('0.1.0-SNAPSHOT')
+description = 'InventoryNexus player profiles and inventory separation'
 
 repositories {
+    mavenCentral()
+    maven { url = uri('https://repo.papermc.io/repository/maven-public/') }
     maven {
-        name = "helpchatRepoReleases"
-        url = uri("https://repo.helpch.at/releases/")
+        url = uri('https://repo.onarandombox.com/content/groups/public')
+        content {
+            includeGroup 'org.mvplugins.multiverse.core'
+            includeGroup 'com.dumptruckman.minecraft'
+        }
     }
-
-    maven {
-        name = "viaversion"
-        url = uri("https://repo.viaversion.com")
-    }
-
-    maven {
-        name = "discordsrvc"
-        url = uri("https://nexus.scarsz.me/content/groups/public/")
-    }
+    maven { url = uri('https://repo.aikar.co/content/groups/aikar/'); content { includeGroupByRegex 'co\\.aikar(\\..*)?' } }
+    maven { url = uri('https://repo.glaremasters.me/repository/towny/'); content { includeGroup 'io.github.townyadvanced.commentedconfiguration' } }
+    maven { url = uri('https://repo.helpch.at/releases/'); content { includeGroup 'me.clip' } }
+    maven { url = uri('https://repo.viaversion.com'); content { includeGroup 'com.viaversion' } }
+    maven { url = uri('https://nexus.scarsz.me/content/groups/public/'); content { includeGroup 'com.discordsrv' } }
+    maven { url = uri('https://jitpack.io'); content { includeGroup 'com.github.MilkBowl' } }
 }
 
-configure(apiDependencies) {
-    serverApiVersion = '1.21.10-R0.1-SNAPSHOT'
-    mockBukkitServerApiVersion = '1.21'
-    mockBukkitVersion = '4.98.0'
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+kotlin {
+    jvmToolchain(21)
 }
 
 dependencies {
-    // Core
-    externalPlugin 'org.mvplugins.multiverse.core:multiverse-core:5.3.0'
+    compileOnly 'io.papermc.paper:paper-api:1.21.10-R0.1-SNAPSHOT'
+    compileOnly 'org.apache.logging.log4j:log4j-api:2.24.3'
+    compileOnly 'org.jetbrains:annotations:26.0.2'
+    compileOnly 'org.slf4j:slf4j-api:2.0.16'
 
-    // Config
-    shadowed 'com.dumptruckman.minecraft:JsonConfiguration:1.2-SNAPSHOT'
-    shadowed 'net.minidev:json-smart:2.6.0'
+    // Optional platform APIs. None are included in the plugin jar.
+    compileOnly('org.mvplugins.multiverse.core:multiverse-core:5.3.0') { transitive = false }
+    compileOnly('me.clip:placeholderapi:2.12.3') { transitive = false }
+    compileOnly 'net.luckperms:api:5.4'
+    compileOnly('com.discordsrv:discordsrv:1.28.0') { transitive = false }
+    compileOnly('com.github.MilkBowl:VaultAPI:1.7.1') { transitive = false }
 
-    // Utils
-    shadowed('com.dumptruckman.minecraft:Logging:1.1.1') {
+    implementation('co.aikar:acf-paper:0.5.1-SNAPSHOT') {
+        exclude group: 'org.bukkit'
+        exclude group: 'org.spigotmc'
+        exclude group: 'com.destroystokyo.paper'
+        exclude group: 'io.papermc.paper'
+    }
+    implementation('io.github.townyadvanced.commentedconfiguration:CommentedConfiguration:1.0.1') {
+        exclude group: 'org.spigotmc', module: 'spigot-api'
+    }
+    implementation('com.dumptruckman.minecraft:JsonConfiguration:1.2-SNAPSHOT') {
+        exclude group: 'org.bukkit'
+        exclude group: 'org.spigotmc'
+    }
+    implementation('com.dumptruckman.minecraft:Logging:1.1.1') {
         exclude group: 'junit', module: 'junit'
     }
-    shadowed('com.viaversion:nbt:5.1.1') {
-        exclude group: 'it.unimi.dsi', module: 'fastutil'
-    }
+    implementation 'net.minidev:json-smart:2.6.0'
+    implementation('com.viaversion:nbt:5.1.1') { exclude group: 'it.unimi.dsi', module: 'fastutil' }
+    implementation 'com.github.ben-manes.caffeine:caffeine:3.2.4'
+    implementation 'io.vavr:vavr:0.10.7'
+    implementation 'org.glassfish.hk2:hk2-locator:3.1.1'
+    implementation('com.zaxxer:HikariCP:6.3.3') { exclude group: 'org.slf4j', module: 'slf4j-api' }
+    implementation 'jakarta.annotation:jakarta.annotation-api:2.1.1'
+    annotationProcessor 'org.glassfish.hk2:hk2-metadata-generator:3.1.1'
 
-    // Caching
-    shadowed("com.github.ben-manes.caffeine:caffeine:3.2.4")
-
-    // Plugin Hooks
-    externalPlugin 'me.clip:placeholderapi:2.12.3'
-    compileOnly 'net.luckperms:api:5.4'
-    compileOnly 'com.discordsrv:discordsrv:1.28.0'
-
-    // hk2 for annotation processing only
-    compileOnly('org.glassfish.hk2:hk2-api:3.1.1') {
-        exclude group: '*', module: '*'
-    }
+    testImplementation 'org.mockbukkit.mockbukkit:mockbukkit-v1.21:4.98.0'
+    testImplementation 'io.papermc.paper:paper-api:1.21.10-R0.1-SNAPSHOT'
+    testImplementation 'org.jetbrains.kotlin:kotlin-test-junit5'
+    testImplementation 'org.apache.logging.log4j:log4j-api:2.24.3'
+    testImplementation 'org.jetbrains:annotations:26.0.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testRuntimeOnly 'org.mariadb.jdbc:mariadb-java-client:4.0.0'
 }
 
-shadowJar {
-    relocate 'com.dumptruckman.minecraft.util.Logging', 'org.mvplugins.multiverse.inventories.utils.InvLogging'
-    relocate 'com.dumptruckman.minecraft.util.DebugLog', 'org.mvplugins.multiverse.inventories.utils.DebugFileLogger'
-    relocate 'com.dumptruckman.bukkit.configuration', 'org.mvplugins.multiverse.inventories.utils.configuration'
-    relocate 'net.minidev', 'org.mvplugins.multiverse.inventories.utils.minidev'
-    relocate 'com.github.benmanes', 'org.mvplugins.multiverse.inventories.utils.benmanes'
-    relocate 'com.google.errorprone', 'org.mvplugins.multiverse.inventories.utils.errorprone'
-
-    dependencies {
-        exclude(dependency {
-            it.moduleGroup == 'org.ow2.asm'
-        })
-        exclude(dependency {
-            it.moduleGroup == 'org.jetbrains'
-        })
-    }
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
 }
 
-checkstyle {
-    toolVersion = '6.1.1'
-    configFile file('config/mv_checks.xml')
-    ignoreFailures = true
-}
-
-publishing {
-    repositories {
-        maven {
-            name = "GitHubPackages"
-            url = "https://maven.pkg.github.com/Multiverse/Multiverse-Inventories"
-            credentials {
-                username = System.getenv("GITHUB_ACTOR")
-                password = System.getenv("GITHUB_TOKEN")
+def dependencyNotices = tasks.register('dependencyNotices') {
+    inputs.files(configurations.runtimeClasspath)
+    def output = layout.buildDirectory.dir('dependency-notices')
+    outputs.dir(output)
+    doLast {
+        def destination = output.get().asFile
+        delete(destination)
+        configurations.runtimeClasspath.filter { it.name.endsWith('.jar') }.each { archive ->
+            copy {
+                from zipTree(archive)
+                into new File(destination, archive.name - '.jar')
+                include { entry -> !entry.directory && entry.name ==~ /(?i)(LICENSE|NOTICE|COPYING)([.-].*)?/ }
             }
         }
     }
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('plugin.yml') { expand(version: project.version) }
+    from('LICENSE.md') { into 'META-INF/inventorynexus' }
+    from('licenses') { into 'META-INF/inventorynexus' }
+    from(dependencyNotices) { into 'META-INF/inventorynexus/dependency-notices' }
+}
+
+shadowJar {
+    archiveClassifier = ''
+    mergeServiceFiles()
+    relocate 'co.aikar', 'org.mvplugins.multiverse.inventories.lib.acf'
+    relocate 'io.github.townyadvanced.commentedconfiguration', 'org.mvplugins.multiverse.inventories.lib.commentedconfiguration'
+    relocate 'com.dumptruckman.minecraft.util', 'org.mvplugins.multiverse.inventories.lib.logging'
+    relocate 'com.dumptruckman.bukkit.configuration', 'org.mvplugins.multiverse.inventories.lib.configuration'
+    relocate 'net.minidev', 'org.mvplugins.multiverse.inventories.lib.minidev'
+    relocate 'com.github.benmanes', 'org.mvplugins.multiverse.inventories.lib.caffeine'
+    relocate 'com.viaversion.nbt', 'org.mvplugins.multiverse.inventories.lib.nbt'
+    relocate 'io.vavr', 'org.mvplugins.multiverse.inventories.lib.vavr'
+    relocate 'com.zaxxer.hikari', 'org.mvplugins.multiverse.inventories.lib.hikari'
+}
+
+jar { enabled = false }
+assemble.dependsOn shadowJar
+
+def mariaDbTestsEnabled = providers.environmentVariable('INVENTORYNEXUS_TEST_MARIADB_PORT')
+        .map { !it.isBlank() }
+        .orElse(false)
+
+test {
+    useJUnitPlatform()
+    inputs.property('mariaDbTestsEnabled', mariaDbTestsEnabled)
+    outputs.upToDateWhen { !mariaDbTestsEnabled.get() }
 }

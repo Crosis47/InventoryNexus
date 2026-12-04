@@ -1,9 +1,47 @@
-name: Multiverse-Inventories
+name: InventoryNexus
 main: org.mvplugins.multiverse.inventories.MultiverseInventories
 version: ${version}
-api-version: 1.13
+api-version: '1.21'
 authors: ['dumptruckman', 'benwoo1110']
-website: 'https://modrinth.com/plugin/multiverse-inventories'
-description: 'Lets players have separate inventories per world!'
-depend: ['Multiverse-Core']
-softdepend: [LuckPerms, PlaceholderAPI, MultiInv, WorldInventories, PerWorldInventory]
+website: 'https://github.com/Crosis47/InventoryNexus'
+description: 'Independent player profile management and inventory separation'
+softdepend: [Multiverse-Core, LuckPerms, PlaceholderAPI, Vault, DiscordSRV, MultiInv, WorldInventories, PerWorldInventory]
+permissions:
+  inventorynexus.default:
+    description: Use InventoryNexus help, world group information, and personal last-location travel.
+    default: false
+    children:
+      inventorynexus.help: true
+      inventorynexus.info: true
+      inventorynexus.lastlocation: true
+      inventorynexus.list: true
+  inventorynexus.admin:
+    description: Use every InventoryNexus command.
+    default: op
+    children:
+      inventorynexus.default: true
+      inventorynexus.adddisabledshares: true
+      inventorynexus.addshares: true
+      inventorynexus.addworlds: true
+      inventorynexus.bulkedit: true
+      inventorynexus.cache.invalidate: true
+      inventorynexus.cache.stats: true
+      inventorynexus.checkgroupconflict: true
+      inventorynexus.config: true
+      inventorynexus.creategroup: true
+      inventorynexus.debug: true
+      inventorynexus.deletegroup: true
+      inventorynexus.give: true
+      inventorynexus.group: true
+      inventorynexus.history: true
+      inventorynexus.importplayerdata: true
+      inventorynexus.migrate: true
+      inventorynexus.reload: true
+      inventorynexus.removedisabledshares: true
+      inventorynexus.removeshares: true
+      inventorynexus.removeworlds: true
+      inventorynexus.view: true
+      inventorynexus.view.modify: true
+  inventorynexus.history:
+    description: View and create inventory history snapshots.
+    default: op

@@ -18,6 +18,11 @@ final class GlobalProfileClearAction extends BulkEditAction<GlobalProfileKey> {
     }
 
     @Override
+    protected GlobalProfileKey playerKey(GlobalProfileKey key) {
+        return key;
+    }
+
+    @Override
     protected List<GlobalProfileKey> aggregateKeys() {
         return List.of(globalProfileKeys);
     }

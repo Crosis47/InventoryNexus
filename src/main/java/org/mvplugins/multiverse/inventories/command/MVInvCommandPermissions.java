@@ -1,10 +1,10 @@
 package org.mvplugins.multiverse.inventories.command;
 
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.MVCommandManager;
-import org.mvplugins.multiverse.core.command.MVCommandPermissions;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandManager;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandPermissions;
+import jakarta.inject.Inject;
+import org.jetbrains.annotations.NotNull;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 
 @Service

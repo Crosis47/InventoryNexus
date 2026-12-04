@@ -1,20 +1,14 @@
 package org.mvplugins.multiverse.inventories.profile;
 
-import com.dumptruckman.minecraft.util.Logging;
-import org.bukkit.OfflinePlayer;
-import org.bukkit.configuration.ConfigurationSection;
-import org.mvplugins.multiverse.core.config.handle.StringPropertyHandle;
-import org.mvplugins.multiverse.core.config.node.ConfigNode;
-import org.mvplugins.multiverse.core.config.node.Node;
-import org.mvplugins.multiverse.core.config.node.NodeGroup;
-import org.mvplugins.multiverse.external.vavr.control.Try;
-import org.mvplugins.multiverse.inventories.config.handle.JsonConfigurationHandle;
-import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
-import org.mvplugins.multiverse.inventories.util.DataStrings;
+import io.vavr.control.Try;
+import org.bukkit.configuration.MemoryConfiguration;
+import org.mvplugins.multiverse.inventories.internal.config.handle.BaseConfigurationHandle;
+import org.mvplugins.multiverse.inventories.internal.config.handle.StringPropertyHandle;
+import org.mvplugins.multiverse.inventories.internal.config.node.ConfigNode;
+import org.mvplugins.multiverse.inventories.internal.config.node.Node;
+import org.mvplugins.multiverse.inventories.internal.config.node.NodeGroup;
+import org.mvplugins.multiverse.inventories.internal.config.node.ValueNode;
 
-import java.nio.file.Path;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -22,29 +16,28 @@ import java.util.UUID;
  */
 public final class GlobalProfile {
 
+    record Snapshot(UUID uuid, String lastKnownName, String lastWorld, boolean loadOnLogin) {
+    }
+
+    private static final Nodes NODES = new Nodes();
+
     private final UUID uuid;
-    private final Nodes nodes;
-    private final JsonConfigurationHandle handle;
+    private final MemoryHandle handle;
     private final StringPropertyHandle stringPropertyHandle;
 
-    GlobalProfile(UUID uuid, Path configPath) {
+    GlobalProfile(UUID uuid, String lastKnownName, String lastWorld, boolean loadOnLogin) {
         this.uuid = uuid;
-        this.nodes = new Nodes();
-        this.handle = JsonConfigurationHandle.builder(configPath, nodes.nodes).build();
+        this.handle = new MemoryHandle();
         this.stringPropertyHandle = new StringPropertyHandle(handle);
-        load();
+        setLastKnownName(lastKnownName);
+        setLastWorld(lastWorld);
+        setLoadOnLogin(loadOnLogin);
     }
 
-    Try<Void> load() {
-        return handle.load().onFailure(e -> {
-            Logging.severe("Failed to load global profile for player %s: %s", uuid, e.getMessage());
-        });
-    }
-
-    Try<Void> save() {
-        return handle.save().onFailure(e -> {
-            Logging.severe("Failed to save global profile for player %s: %s", uuid, e.getMessage());
-        });
+    Snapshot snapshot() {
+        synchronized (handle) {
+            return new Snapshot(uuid, getLastKnownName(), getLastWorld(), shouldLoadOnLogin());
+        }
     }
 
     public StringPropertyHandle getStringPropertyHandle() {
@@ -66,7 +59,7 @@ public final class GlobalProfile {
      * @return the last name the player was known to have.
      */
     public String getLastKnownName() {
-        return handle.get(nodes.lastKnownName);
+        return handle.get(NODES.lastKnownName);
     }
 
     /**
@@ -77,7 +70,7 @@ public final class GlobalProfile {
      * @param lastKnownName the last known name for the player.
      */
     public Try<Void> setLastKnownName(String lastKnownName) {
-        return handle.set(nodes.lastKnownName, lastKnownName);
+        return handle.set(NODES.lastKnownName, java.util.Objects.requireNonNullElse(lastKnownName, ""));
     }
 
     /**
@@ -86,7 +79,7 @@ public final class GlobalProfile {
      * @return The last world the player was in or null if not set.
      */
     public String getLastWorld() {
-        return handle.get(nodes.lastWorld);
+        return handle.get(NODES.lastWorld);
     }
 
     /**
@@ -95,7 +88,7 @@ public final class GlobalProfile {
      * @param world The world the player is in.
      */
     public Try<Void> setLastWorld(String world) {
-        return handle.set(nodes.lastWorld, world);
+        return handle.set(NODES.lastWorld, java.util.Objects.requireNonNullElse(world, ""));
     }
 
     /**
@@ -105,7 +98,7 @@ public final class GlobalProfile {
      * @return true if player data should be loaded when they log in.
      */
     public boolean shouldLoadOnLogin() {
-        return handle.get(nodes.loadOnLogin);
+        return handle.get(NODES.loadOnLogin);
     }
 
     /**
@@ -114,7 +107,7 @@ public final class GlobalProfile {
      * @param loadOnLogin true if player data should be loaded when they log in.
      */
     public Try<Void> setLoadOnLogin(boolean loadOnLogin) {
-        return handle.set(nodes.loadOnLogin, loadOnLogin);
+        return handle.set(NODES.loadOnLogin, loadOnLogin);
     }
 
     @Override
@@ -125,6 +118,25 @@ public final class GlobalProfile {
                 ", lastKnownName='" + getLastKnownName() + '\'' +
                 ", loadOnLogin=" + shouldLoadOnLogin() +
                 '}';
+    }
+
+    // Keep the existing property editor API backed by memory.
+    private static final class MemoryHandle extends BaseConfigurationHandle<MemoryConfiguration> {
+        MemoryHandle() {
+            super(null, NODES.nodes, null);
+            config = new MemoryConfiguration();
+            load().get();
+        }
+
+        @Override
+        public synchronized <T> T get(ValueNode<T> node) {
+            return super.get(node);
+        }
+
+        @Override
+        public synchronized <T> Try<Void> set(ValueNode<T> node, T value) {
+            return super.set(node, value);
+        }
     }
 
     private static final class Nodes {

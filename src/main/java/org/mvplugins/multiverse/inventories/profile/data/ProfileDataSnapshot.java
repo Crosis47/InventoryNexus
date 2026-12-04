@@ -9,7 +9,7 @@ import java.util.Map;
 
 public sealed class ProfileDataSnapshot implements Cloneable, ProfileData permits PlayerProfile {
 
-    private final Map<Sharable, Object> data;
+    private Map<Sharable, Object> data;
 
     public ProfileDataSnapshot() {
         this.data = new HashMap<>(Sharables.all().size(), 1);
@@ -53,7 +53,9 @@ public sealed class ProfileDataSnapshot implements Cloneable, ProfileData permit
     @Override
     public ProfileDataSnapshot clone() {
         try {
-            return (ProfileDataSnapshot) super.clone();
+            ProfileDataSnapshot snapshot = (ProfileDataSnapshot) super.clone();
+            snapshot.data = new HashMap<>(data);
+            return snapshot;
         } catch (CloneNotSupportedException e) {
             throw new RuntimeException(e);
         }

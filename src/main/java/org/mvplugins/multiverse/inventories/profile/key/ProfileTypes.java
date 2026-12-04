@@ -4,7 +4,7 @@ import com.google.common.collect.Sets;
 import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
-import org.mvplugins.multiverse.external.vavr.control.Option;
+import io.vavr.control.Option;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 

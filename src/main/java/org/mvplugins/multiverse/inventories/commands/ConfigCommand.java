@@ -2,18 +2,18 @@ package org.mvplugins.multiverse.inventories.commands;
 
 import org.jetbrains.annotations.NotNull;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandCompletion;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandPermission;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Description;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Optional;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Subcommand;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Syntax;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import co.aikar.commands.annotation.CommandCompletion;
+import co.aikar.commands.annotation.CommandPermission;
+import co.aikar.commands.annotation.Description;
+import co.aikar.commands.annotation.Optional;
+import co.aikar.commands.annotation.Subcommand;
+import co.aikar.commands.annotation.Syntax;
+import jakarta.inject.Inject;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
-import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
+import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 @Service
 final class ConfigCommand extends InventoriesCommand {
@@ -26,7 +26,7 @@ final class ConfigCommand extends InventoriesCommand {
     }
 
     @Subcommand("config")
-    @CommandPermission("multiverse.inventories.config")
+    @CommandPermission("inventorynexus.config")
     @CommandCompletion("@mvinvconfigs @mvinvconfigvalues")
     @Syntax("<name> [value]")
     @Description("Show or set a config value.")

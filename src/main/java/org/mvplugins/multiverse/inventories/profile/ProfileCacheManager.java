@@ -1,134 +1,111 @@
 package org.mvplugins.multiverse.inventories.profile;
 
-import com.github.benmanes.caffeine.cache.AsyncCache;
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.stats.CacheStats;
-import com.google.common.collect.Sets;
-import org.bukkit.configuration.file.FileConfiguration;
-import org.jetbrains.annotations.NotNull;
+import jakarta.inject.Inject;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.vavr.control.Option;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile;
-import org.mvplugins.multiverse.inventories.profile.key.ProfileFileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
-import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
-import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileScope;
 
+import com.github.benmanes.caffeine.cache.AsyncCache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.stats.CacheStats;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BiFunction;
-import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 @Service
 public final class ProfileCacheManager {
 
-    private final Cache<ProfileFileKey, FileConfiguration> playerFileCache;
-    private final AsyncCache<ProfileKey, PlayerProfile> playerProfileCache;
-    private final AsyncCache<UUID, GlobalProfile> globalProfileCache;
+    private final ProfileStorage storage;
+    private final AsyncCache<ProfileKey, PlayerProfile> profiles;
+    private final AsyncCache<UUID, GlobalProfile> globals;
 
     @Inject
-    ProfileCacheManager(@NotNull InventoriesConfig inventoriesConfig, @NotNull AsyncFileIO asyncFileIO) {
-        this.playerFileCache = Caffeine.newBuilder()
-                .expireAfterAccess(inventoriesConfig.getPlayerFileCacheExpiry(), TimeUnit.MINUTES)
-                .maximumSize(inventoriesConfig.getPlayerFileCacheSize())
-                .recordStats()
-                .build();
-
-        this.playerProfileCache = Caffeine.newBuilder()
-                .expireAfterAccess(inventoriesConfig.getPlayerProfileCacheExpiry(), TimeUnit.MINUTES)
-                .maximumSize(inventoriesConfig.getPlayerProfileCacheSize())
-                .executor(asyncFileIO.getExecutor())
+    ProfileCacheManager(InventoriesConfig config, ProfileStorage storage) {
+        this.storage = storage;
+        profiles = Caffeine.newBuilder()
+                .expireAfterAccess(config.getPlayerProfileCacheExpiry(), TimeUnit.MINUTES)
+                .maximumSize(config.getPlayerProfileCacheSize())
                 .recordStats()
                 .buildAsync();
-
-        this.globalProfileCache = Caffeine.newBuilder()
-                .expireAfterAccess(inventoriesConfig.getGlobalProfileCacheExpiry(), TimeUnit.MINUTES)
-                .maximumSize(inventoriesConfig.getGlobalProfileCacheSize())
-                .executor(asyncFileIO.getExecutor())
+        globals = Caffeine.newBuilder()
+                .expireAfterAccess(config.getGlobalProfileCacheExpiry(), TimeUnit.MINUTES)
+                .maximumSize(config.getGlobalProfileCacheSize())
                 .recordStats()
                 .buildAsync();
     }
 
-    FileConfiguration getOrLoadPlayerFile(ProfileFileKey key, Function<ProfileFileKey, FileConfiguration> mappingFunction) {
-        return playerFileCache.get(ProfileFileKey.copyOf(key), mappingFunction);
+    CompletableFuture<PlayerProfile> getOrLoadPlayerProfile(ProfileKey key, Supplier<CompletableFuture<PlayerProfile>> loader) {
+        return profiles.get(key, (ignored, executor) -> loader.get());
     }
 
-    CompletableFuture<PlayerProfile> getOrLoadPlayerProfile(ProfileKey key, BiFunction<ProfileKey, ? super Executor, ? extends CompletableFuture<PlayerProfile>> mappingFunction) {
-        return playerProfileCache.get(key, mappingFunction);
+    CompletableFuture<GlobalProfile> getOrLoadGlobalProfile(UUID id, Supplier<CompletableFuture<GlobalProfile>> loader) {
+        return globals.get(id, (ignored, executor) -> loader.get());
     }
 
-    CompletableFuture<GlobalProfile> getOrLoadGlobalProfile(UUID uuid, BiFunction<UUID, ? super Executor, ? extends CompletableFuture<GlobalProfile>> mappingFunction) {
-        return globalProfileCache.get(uuid, mappingFunction);
+    CompletableFuture<PlayerProfile> getCachedProfile(ProfileKey key) {
+        return profiles.getIfPresent(key);
     }
 
-    Option<PlayerProfile> getCachedPlayerProfile(ProfileKey key) {
-        return Option.of(playerProfileCache.synchronous().getIfPresent(key));
+    void clearCacheForProfile(ProfileKey key) {
+        profiles.asMap().remove(key);
     }
 
-    void clearCacheForProfile(ProfileKey profileKey) {
-        playerFileCache.invalidate(profileKey);
-        playerProfileCache.synchronous().invalidate(profileKey);
-    }
-
-    void clearCacheForFile(ProfileFileKey profileKey) {
-        ProfileFileKey profileFileKeyCopy = ProfileFileKey.copyOf(profileKey);
-        playerFileCache.invalidate(profileFileKeyCopy);
-        for (ProfileType profileType : ProfileTypes.getTypes()) {
-            playerProfileCache.synchronous().invalidate(profileFileKeyCopy.forProfileType(profileType));
+    void clearCacheForProfile(ProfileKey key, CompletableFuture<PlayerProfile> expected) {
+        if (expected != null) {
+            profiles.asMap().remove(key, expected);
         }
     }
 
-    void clearProfileFileCache(Predicate<ProfileFileKey> predicate) {
-        playerFileCache.invalidateAll(Sets.filter(playerFileCache.asMap().keySet(), predicate::test));
-        playerProfileCache.synchronous().invalidateAll(Sets.filter(playerProfileCache.asMap().keySet(), predicate::test));
+    void clearScope(ProfileScope scope, Predicate<ProfileKey> selection) {
+        profiles.asMap().keySet().removeIf(key -> key.scope().equals(scope) && selection.test(key));
+    }
+
+    void clearGlobal(UUID id) {
+        globals.asMap().remove(id);
     }
 
     public void clearPlayerCache(String playerName) {
-        clearPlayerProfileCache(key -> key.getPlayerName().equals(playerName));
+        clearPlayerProfileCache(key -> playerName.equals(key.getPlayerName()));
     }
 
     public void clearPlayerCache(UUID playerUUID) {
-        clearPlayerProfileCache(key -> key.getPlayerUUID().equals(playerUUID));
-        clearGlobalProfileCache(key -> key.equals(playerUUID));
+        clearPlayerProfileCache(key -> playerUUID.equals(key.getPlayerUUID()));
+        clearGlobal(playerUUID);
     }
 
     public void clearPlayerProfileCache(Predicate<ProfileKey> predicate) {
-        playerFileCache.invalidateAll(Sets.filter(playerFileCache.asMap().keySet(), key -> predicate.test(key.forProfileType(null))));
-        playerProfileCache.synchronous().invalidateAll(Sets.filter(playerProfileCache.asMap().keySet(), predicate::test));
+        storage.clearReadCache();
+        profiles.asMap().keySet().removeIf(predicate);
     }
 
     public void clearAllPlayerProfileCaches() {
-        playerFileCache.invalidateAll();
-        playerProfileCache.synchronous().invalidateAll();
+        storage.clearReadCache();
+        profiles.asMap().clear();
     }
 
     public void clearGlobalProfileCache(Predicate<UUID> predicate) {
-        globalProfileCache.synchronous().invalidateAll(Sets.filter(globalProfileCache.asMap().keySet(), predicate::test));
+        globals.asMap().keySet().removeIf(predicate);
     }
 
     public void clearAllGlobalProfileCaches() {
-        globalProfileCache.synchronous().invalidateAll();
+        globals.asMap().clear();
     }
 
     public void clearAllCache() {
-        playerFileCache.invalidateAll();
-        globalProfileCache.synchronous().invalidateAll();
-        playerProfileCache.synchronous().invalidateAll();
+        clearAllPlayerProfileCaches();
+        clearAllGlobalProfileCaches();
     }
 
     public Map<String, CacheStats> getCacheStats() {
-        Map<String, CacheStats> stats = new HashMap<>();
-        stats.put("playerFileCache", playerFileCache.stats());
-        stats.put("globalProfileCache", globalProfileCache.synchronous().stats());
-        stats.put("profileCache", playerProfileCache.synchronous().stats());
+        Map<String, CacheStats> stats = new HashMap<>(storage.getCacheStats());
+        stats.put("globalProfileCache", globals.synchronous().stats());
+        stats.put("profileCache", profiles.synchronous().stats());
         return stats;
     }
 }

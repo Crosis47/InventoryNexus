@@ -1,11 +1,11 @@
 package org.mvplugins.multiverse.inventories.config;
 
-import org.mvplugins.multiverse.core.config.node.ConfigHeaderNode;
-import org.mvplugins.multiverse.core.config.node.ConfigNode;
-import org.mvplugins.multiverse.core.config.node.ListConfigNode;
-import org.mvplugins.multiverse.core.config.node.Node;
-import org.mvplugins.multiverse.core.config.node.NodeGroup;
-import org.mvplugins.multiverse.core.config.node.serializer.NodeSerializer;
+import org.mvplugins.multiverse.inventories.internal.config.node.ConfigHeaderNode;
+import org.mvplugins.multiverse.inventories.internal.config.node.ConfigNode;
+import org.mvplugins.multiverse.inventories.internal.config.node.ListConfigNode;
+import org.mvplugins.multiverse.inventories.internal.config.node.Node;
+import org.mvplugins.multiverse.inventories.internal.config.node.NodeGroup;
+import org.mvplugins.multiverse.inventories.internal.config.node.serializer.NodeSerializer;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.share.Shares;
 import org.mvplugins.multiverse.inventories.util.PlayerStats;
@@ -30,29 +30,63 @@ final class InventoriesConfigNodes {
         return node;
     }
 
+    final ConfigNode<String> storageType = node(ConfigNode.builder("storage.type", String.class)
+            .comment("Profile backend. Change storage settings with the server stopped.")
+            .comment("See docs/migration.md before selecting mariadb.")
+            .defaultValue("json").hidden().build());
+    final ConfigNode<String> storageSetup = node(ConfigNode.builder("storage.mariadb.setup", String.class)
+            .comment("Use open, initialize for a fresh server, or import-json on a staging copy.")
+            .defaultValue("open").hidden().build());
+    final ConfigNode<String> storageHost = node(ConfigNode.builder("storage.mariadb.host", String.class)
+            .defaultValue("localhost").hidden().build());
+    final ConfigNode<Integer> storagePort = node(ConfigNode.builder("storage.mariadb.port", Integer.class)
+            .defaultValue(3306).hidden().build());
+    final ConfigNode<String> storageDatabase = node(ConfigNode.builder("storage.mariadb.database", String.class)
+            .defaultValue("inventorynexus").hidden().build());
+    final ConfigNode<String> storageUsername = node(ConfigNode.builder("storage.mariadb.username", String.class)
+            .defaultValue("inventorynexus").hidden().build());
+    final ConfigNode<String> storagePassword = node(ConfigNode.builder("storage.mariadb.password", String.class)
+            .comment("Use ${ENVIRONMENT_VARIABLE} to read the password from the server environment.")
+            .defaultValue("").hidden().build());
+    final ConfigNode<String> storagePrefix = node(ConfigNode.builder("storage.mariadb.table-prefix", String.class)
+            .comment("Set to '' to use unprefixed tables in a dedicated database.")
+            .defaultValue("in_").hidden().build());
+    final ConfigNode<Boolean> storageVerifyTls = node(ConfigNode.builder("storage.mariadb.verify-tls", Boolean.class)
+            .defaultValue(true).hidden().build());
+    final ConfigNode<Integer> storagePoolSize = node(ConfigNode.builder("storage.mariadb.pool-size", Integer.class)
+            .defaultValue(4).hidden().build());
+    final ConfigNode<Integer> storageConnectionTimeout = node(ConfigNode.builder("storage.mariadb.connection-timeout-ms", Integer.class)
+            .defaultValue(5000).hidden().build());
+    final ConfigNode<Integer> storageQueryTimeout = node(ConfigNode.builder("storage.mariadb.query-timeout-seconds", Integer.class)
+            .defaultValue(5).hidden().build());
+    final ConfigNode<Integer> storageQueueCapacity = node(ConfigNode.builder("storage.mariadb.queue-capacity", Integer.class)
+            .defaultValue(256).hidden().build());
+
+    final ConfigNode<Boolean> historyEnabled = node(ConfigNode.builder("history.enabled", Boolean.class)
+            .comment("Enable inventory history for MariaDB. Change this setting with the server stopped.")
+            .defaultValue(false).hidden().build());
+    final ConfigNode<Integer> historyInterval = node(ConfigNode.builder("history.snapshot-interval-seconds", Integer.class)
+            .comment("Set to 0 to keep event and manual snapshots only.")
+            .defaultValue(30).hidden().build());
+    final ConfigNode<Integer> historyRetention = node(ConfigNode.builder("history.retention.snapshot-hours", Integer.class)
+            .defaultValue(48).hidden().build());
+    final ConfigNode<Integer> historyCleanup = node(ConfigNode.builder("history.retention.cleanup-interval-minutes", Integer.class)
+            .defaultValue(60).hidden().build());
+    final ConfigNode<Boolean> historyWorldChange = historyTrigger("world-change");
+    final ConfigNode<Boolean> historyGameMode = historyTrigger("gamemode-change");
+    final ConfigNode<Boolean> historyDeath = historyTrigger("death");
+    final ConfigNode<Boolean> historyDisconnect = historyTrigger("disconnect");
+    final ConfigNode<Boolean> historyShutdown = historyTrigger("shutdown");
+    final ConfigNode<Boolean> historyAdminEdit = historyTrigger("admin-edit");
+
+    private ConfigNode<Boolean> historyTrigger(String trigger) {
+        return node(ConfigNode.builder("history.triggers." + trigger, Boolean.class).defaultValue(true).hidden().build());
+    }
+
     private final ConfigHeaderNode shareHandlingHeader = node(ConfigHeaderNode.builder("share-handling")
-            .comment("#-----------------------------------------------------------------------------------------------------------------#")
-            .comment("#                                                                                                                 #")
-            .comment("#     __  __ _   _ _____ _    _____   _____ ___  ___ ___    ___ _  ___   _____ _  _ _____ ___  ___ ___ ___ ___    #")
-            .comment("#    |  \\/  | | | |_   _| |  |_ _\\ \\ / / __| _ \\/ __| __|  |_ _| \\| \\ \\ / / __| \\| |_   _/ _ \\| _ \\_ _| __/ __|   #")
-            .comment("#    | |\\/| | |_| | | | | |__ | | \\ V /| _||   /\\__ \\ _|    | || .` |\\ V /| _|| .` | | || (_) |   /| || _|\\__ \\   #")
-            .comment("#    |_|  |_|\\___/  |_| |____|___| \\_/ |___|_|_\\|___/___|  |___|_|\\_| \\_/ |___|_|\\_| |_| \\___/|_|_\\___|___|___/   #")
-            .comment("#                                                                                                                 #")
-            .comment("#                                                                                                                 #")
-            .comment("#                                                                                                                 #")
-            .comment("#                                                                                                                 #")
-            .comment("#            WIKI:        https://mvplugins.org/inventories/                                                      #")
-            .comment("#            DISCORD:     https://discord.gg/NZtfKky                                                              #")
-            .comment("#            BUG REPORTS: https://github.com/Multiverse/Multiverse-Inventories/issues                             #")
-            .comment("#            DONATE:      https://github.com/sponsors/Multiverse                                                  #")
-            .comment("#                                                                                                                 #")
-            .comment("#                                                                                                                 #")
-            .comment("#            New options are added to this file automatically. If you manually made changes                       #")
-            .comment("#            to this file while your server is running, please run `/mvinv reload` command.                       #")
-            .comment("#                                                                                                                 #")
-            .comment("#-----------------------------------------------------------------------------------------------------------------#")
-            .comment("")
-            .comment("")
+            .comment("InventoryNexus player profiles and inventory separation.")
+            .comment("Derived from Multiverse-Inventories under the BSD 3-Clause License.")
+            .comment("Reload file edits with /inventorynexus reload.")
             .build());
 
     final ConfigNode<Boolean> enableBypassPermissions = node(ConfigNode.builder("share-handling.enable-bypass-permissions", Boolean.class)
@@ -67,6 +101,15 @@ final class InventoriesConfigNodes {
             .comment("Please note that old data migrated to the version that has this feature will have their data copied for both game modes.")
             .defaultValue(false)
             .name("enable-gamemode-share-handling")
+            .build());
+
+    final ListConfigNode<String> gamemodeShares = node(ListConfigNode.listBuilder("share-handling.gamemode-shares", String.class)
+            .comment("")
+            .comment("Sharables listed here use the same values across game modes within their world or group.")
+            .comment("Example: [last_location]. An empty list keeps all enabled sharables mode-specific.")
+            .comment("Group gamemode-shares override this list. Optional shares still need to be active.")
+            .defaultValue(List.of())
+            .name("gamemode-shares")
             .build());
 
     final ConfigNode<Boolean> defaultUngroupedWorlds = node(ConfigNode.builder("share-handling.default-ungrouped-worlds", Boolean.class)
@@ -166,6 +209,14 @@ final class InventoriesConfigNodes {
             .name("apply-playerdata-on-join")
             .build());
 
+    final ConfigNode<Integer> inventoryCheckpointInterval = node(ConfigNode.builder("performance.inventory-checkpoint-interval-seconds", Integer.class)
+            .comment("Save changed inventories to Minecraft player data at this interval during play.")
+            .comment("The default of 300 seconds matches vanilla's five-minute autosave interval at 20 TPS.")
+            .comment("Set to 0 to disable the additional player data checkpoints.")
+            .defaultValue(300)
+            .hidden()
+            .build());
+
     final ConfigNode<Boolean> alwaysWriteWorldProfile = node(ConfigNode.builder("performance.always-write-world-profile", Boolean.class)
             .comment("")
             .comment("By default, even when the group shares all or going to a world within the same group, the world profile will still be written to disk.")
@@ -232,7 +283,7 @@ final class InventoriesConfigNodes {
             .build());
 
     final ConfigNode<Boolean> registerPapiHook = node(ConfigNode.builder("misc.register-papi-hook", Boolean.class)
-            .comment("This config option defines whether or not Multiverse should register the PlaceholderAPI hook.")
+            .comment("This config option defines whether InventoryNexus should register the PlaceholderAPI hook.")
             .comment("This only applies if PlaceholderAPI is installed.")
             .defaultValue(true)
             .name("register-papi-hook")
@@ -264,6 +315,35 @@ final class InventoriesConfigNodes {
             .defaultValue(PlayerStats.ARMOR_SIZE)
             .name("max-inventory-title-length")
             .build());
+
+    private final ConfigHeaderNode integrationsHeader = node(ConfigHeaderNode.builder("integrations")
+            .comment("")
+            .comment("Optional plugins integrate when installed and enabled. Restart to apply changes.")
+            .build());
+
+    final ConfigNode<Boolean> integrateMultiverse = integrationToggle("multiverse");
+    final ConfigNode<Boolean> integrateLuckPerms = integrationToggle("luckperms");
+    final ConfigNode<Boolean> integratePlaceholderApi = integrationToggle("placeholderapi");
+    final ConfigNode<Boolean> integrateVault = integrationToggle("vault");
+
+    final ConfigNode<Boolean> registerMultiverseLastLocation = node(ConfigNode
+            .builder("integrations.multiverse.register-last-location-destination", Boolean.class)
+            .comment("Register the ll: destination with Multiverse-Core.")
+            .defaultValue(true)
+            .build());
+
+    final ConfigNode<Boolean> coordinateMultiverseGameMode = node(ConfigNode
+            .builder("integrations.multiverse.coordinate-world-gamemode", Boolean.class)
+            .comment("Apply Multiverse game-mode enforcement before InventoryNexus reads the destination inventory.")
+            .defaultValue(true)
+            .build());
+
+    private ConfigNode<Boolean> integrationToggle(String name) {
+        return node(ConfigNode.builder("integrations." + name + ".enabled", Boolean.class)
+                .defaultValue(true)
+                .name("integration-" + name)
+                .build());
+    }
 
     final ConfigNode<Boolean> firstRun = node(ConfigNode.builder("first-run", Boolean.class)
             .comment("")

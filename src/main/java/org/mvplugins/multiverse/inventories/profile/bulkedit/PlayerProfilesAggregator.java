@@ -2,13 +2,13 @@ package org.mvplugins.multiverse.inventories.profile.bulkedit;
 
 import com.google.common.collect.Sets;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
+import jakarta.inject.Inject;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroup;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerKey;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
-import org.mvplugins.multiverse.inventories.profile.key.ProfileFileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileScope;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 
@@ -26,24 +26,20 @@ final class PlayerProfilesAggregator {
         this.worldGroupManager = worldGroupManager;
     }
 
-    List<ProfileFileKey> getProfileFileKeys(PlayerProfilesPayload payload) {
+    List<ProfileScope> getProfileScopes(PlayerProfilesPayload payload) {
         var containerKeys = payload.includeGroupsWorlds()
                 ? includeGroupsWorlds(payload.containerKeys())
                 : payload.containerKeys();
 
-        List<ProfileFileKey> profileFileKeys = new ArrayList<>(
+        List<ProfileScope> scopes = new ArrayList<>(
                 payload.globalProfileKeys().length * containerKeys.length);
 
         for (GlobalProfileKey globalProfileKey : payload.globalProfileKeys()) {
             for (ContainerKey containerKey : containerKeys) {
-                profileFileKeys.add(ProfileFileKey.of(
-                        containerKey.getContainerType(),
-                        containerKey.getDataName(),
-                        globalProfileKey.getPlayerUUID(),
-                        globalProfileKey.getPlayerName()));
+                scopes.add(new ProfileScope(containerKey, globalProfileKey));
             }
         }
-        return profileFileKeys;
+        return scopes;
     }
 
     List<ProfileKey> getPlayerProfileKeys(PlayerProfilesPayload payload) {

@@ -5,7 +5,8 @@ import org.bukkit.entity.Player;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
-import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStoreProvider;
+import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroup;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
@@ -50,10 +51,10 @@ public final class SingleShareReader<T> {
     }
 
     private CompletableFuture<T> getSharableFromProfile(ContainerType containerType, String containerName) {
-        return this.inventories.getServiceLocator().getService(ProfileContainerStoreProvider.class)
-                .getStore(containerType)
-                .getContainer(containerName)
-                .getPlayerData(profileType, player)
+        var locator = inventories.getServiceLocator();
+        var requested = ProfileKey.of(containerType, containerName, profileType, player);
+        var owner = locator.getService(ProfileOwnership.class).resolve(requested, sharable);
+        return locator.getService(ProfileDataSource.class).getPlayerProfile(owner)
                 .thenApply(playerProfile -> playerProfile.get(sharable));
     }
 }

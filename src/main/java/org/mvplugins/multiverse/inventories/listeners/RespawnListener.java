@@ -1,15 +1,14 @@
 package org.mvplugins.multiverse.inventories.listeners;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.dynamiclistener.annotations.DefaultEventPriority;
-import org.mvplugins.multiverse.core.dynamiclistener.annotations.EventMethod;
-import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
-import org.mvplugins.multiverse.core.world.WorldManager;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
+import org.mvplugins.multiverse.inventories.internal.dynamiclistener.annotations.DefaultEventPriority;
+import org.mvplugins.multiverse.inventories.internal.dynamiclistener.annotations.EventMethod;
+import jakarta.inject.Inject;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroup;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 
@@ -22,15 +21,13 @@ import java.util.List;
 final class RespawnListener implements MVInvListener {
 
     private final WorldGroupManager worldGroupManager;
-    private final WorldManager worldManager;
 
     private List<WorldGroup> currentGroups;
     private Location spawnLoc = null;
 
     @Inject
-    RespawnListener(WorldGroupManager worldGroupManager, WorldManager worldManager) {
+    RespawnListener(WorldGroupManager worldGroupManager) {
         this.worldGroupManager = worldGroupManager;
-        this.worldManager = worldManager;
     }
 
     /**
@@ -42,6 +39,7 @@ final class RespawnListener implements MVInvListener {
     @DefaultEventPriority(EventPriority.LOWEST)
     void lowestPriorityRespawn(PlayerRespawnEvent event) {
         if (!event.isBedSpawn()) {
+            this.spawnLoc = null;
             World world = event.getPlayer().getWorld();
             this.currentGroups = worldGroupManager.getGroupsForWorld(world.getName());
             this.handleRespawn(event, EventPriority.LOWEST);
@@ -123,9 +121,9 @@ final class RespawnListener implements MVInvListener {
             if (spawnWorldName == null) {
                 continue;
             }
-            LoadedMultiverseWorld mvWorld = worldManager.getLoadedWorld(spawnWorldName).getOrNull();
-            if (mvWorld != null) {
-                this.spawnLoc = mvWorld.getSpawnLocation();
+            World spawnWorld = Bukkit.getWorld(spawnWorldName);
+            if (spawnWorld != null) {
+                this.spawnLoc = spawnWorld.getSpawnLocation();
                 event.setRespawnLocation(this.spawnLoc);
                 break;
             }

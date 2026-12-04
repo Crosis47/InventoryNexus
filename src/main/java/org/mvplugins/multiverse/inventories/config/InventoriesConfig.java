@@ -3,13 +3,13 @@ package org.mvplugins.multiverse.inventories.config;
 import com.dumptruckman.minecraft.util.Logging;
 import org.jetbrains.annotations.ApiStatus;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.config.handle.CommentedConfigurationHandle;
-import org.mvplugins.multiverse.core.config.handle.StringPropertyHandle;
-import org.mvplugins.multiverse.core.config.migration.ConfigMigrator;
-import org.mvplugins.multiverse.core.config.migration.action.MoveMigratorAction;
-import org.mvplugins.multiverse.core.config.migration.VersionMigrator;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.internal.config.handle.CommentedConfigurationHandle;
+import org.mvplugins.multiverse.inventories.internal.config.handle.StringPropertyHandle;
+import org.mvplugins.multiverse.inventories.internal.config.migration.ConfigMigrator;
+import org.mvplugins.multiverse.inventories.internal.config.migration.action.MoveMigratorAction;
+import org.mvplugins.multiverse.inventories.internal.config.migration.VersionMigrator;
+import jakarta.inject.Inject;
+import io.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.share.Shares;
@@ -60,6 +60,24 @@ public final class InventoriesConfig {
         return this.configHandle.getConfig();
     }
 
+    public boolean isIntegrationEnabled(String integration) {
+        return switch (integration) {
+            case "multiverse" -> configHandle.get(configNodes.integrateMultiverse);
+            case "luckperms" -> configHandle.get(configNodes.integrateLuckPerms);
+            case "placeholderapi" -> configHandle.get(configNodes.integratePlaceholderApi);
+            case "vault" -> configHandle.get(configNodes.integrateVault);
+            default -> throw new IllegalArgumentException("Unknown integration: " + integration);
+        };
+    }
+
+    public boolean getRegisterMultiverseLastLocation() {
+        return configHandle.get(configNodes.registerMultiverseLastLocation);
+    }
+
+    public boolean getCoordinateMultiverseGameMode() {
+        return configHandle.get(configNodes.coordinateMultiverseGameMode);
+    }
+
     public StringPropertyHandle getStringPropertyHandle() {
         return stringPropertyHandle;
     }
@@ -90,6 +108,14 @@ public final class InventoriesConfig {
      */
     public Try<Void> setEnableGamemodeShareHandling(boolean useGameModeProfile) {
         return this.configHandle.set(configNodes.enableGamemodeShareHandling, useGameModeProfile);
+    }
+
+    public List<String> getGamemodeShares() {
+        return List.copyOf(configHandle.get(configNodes.gamemodeShares));
+    }
+
+    public Try<Void> setGamemodeShares(List<String> rules) {
+        return configHandle.set(configNodes.gamemodeShares, List.copyOf(rules));
     }
 
     /**
@@ -194,6 +220,10 @@ public final class InventoriesConfig {
 
     public Try<Void> setApplyPlayerdataOnJoin(boolean applyPlayerdataOnJoin) {
         return this.configHandle.set(configNodes.applyPlayerdataOnJoin, applyPlayerdataOnJoin);
+    }
+
+    public int getInventoryCheckpointIntervalSeconds() {
+        return Math.max(0, configHandle.get(configNodes.inventoryCheckpointInterval));
     }
 
     public boolean getAlwaysWriteWorldProfile() {

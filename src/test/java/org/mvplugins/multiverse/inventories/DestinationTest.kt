@@ -1,31 +1,31 @@
 package org.mvplugins.multiverse.inventories
 
-import org.mockbukkit.mockbukkit.entity.PlayerMock
-import org.mvplugins.multiverse.core.destination.DestinationsProvider
-import org.mvplugins.multiverse.core.world.WorldManager
-import org.mvplugins.multiverse.core.world.options.CreateWorldOptions
-import kotlin.test.BeforeTest
+import org.bukkit.Location
+import org.mvplugins.multiverse.inventories.config.InventoriesConfig
+import org.mvplugins.multiverse.inventories.destination.LastLocationService
+import org.mvplugins.multiverse.inventories.handleshare.SingleShareWriter
+import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes
+import org.mvplugins.multiverse.inventories.share.Sharables
 import kotlin.test.Test
 
 class DestinationTest : TestWithMockBukkit() {
 
-    lateinit var destinationsProvider: DestinationsProvider
-    lateinit var player : PlayerMock
-
-    @BeforeTest
-    fun setUp() {
-        destinationsProvider = serviceLocator.getService(DestinationsProvider::class.java).takeIf { it != null } ?: run {
-            throw IllegalStateException("DestinationsProvider is not available as a service") }
-        val worldManager = serviceLocator.getActiveService(WorldManager::class.java).takeIf { it != null } ?: run {
-            throw IllegalStateException("WorldManager is not available as a service") }
-        worldManager.createWorld(CreateWorldOptions.worldName("world"))
-        worldManager.createWorld(CreateWorldOptions.worldName("world2"))
-        player = server.addPlayer("Benji_0224")
-    }
-
     @Test
-    fun `Last location destination`() {
-        destinationsProvider.parseDestination("ll:world").peek { it.getLocation(player) }
-        destinationsProvider.parseDestination("ll:world2").peek { it.getLocation(player) }
+    fun `Resolves an ungrouped destination using native world data`() {
+        server.addSimpleWorld("world")
+        val target = server.addSimpleWorld("target")
+        val player = server.addPlayer("Benji_0224")
+        val config = serviceLocator.getService(InventoriesConfig::class.java)
+        config.useOptionalsForUngroupedWorlds = true
+        config.activeOptionalShares = Sharables.fromSharables(Sharables.LAST_LOCATION)
+        val saved = Location(target, 3.25, 69.0, -5.75, 78.0f, -22.0f)
+        SingleShareWriter.of(multiverseInventories, player, target.name, ProfileTypes.getDefault(), Sharables.LAST_LOCATION)
+            .write(saved, true).join()
+
+        val service = serviceLocator.getService(LastLocationService::class.java)
+        assertLocationEquals(saved, service.resolve(player, target, target.spawnLocation))
+
+        config.useOptionalsForUngroupedWorlds = false
+        assertLocationEquals(target.spawnLocation, service.resolve(player, target, target.spawnLocation))
     }
 }

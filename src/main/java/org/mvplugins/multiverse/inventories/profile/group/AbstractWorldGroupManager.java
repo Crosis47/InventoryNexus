@@ -1,20 +1,17 @@
 package org.mvplugins.multiverse.inventories.profile.group;
 
 import com.dumptruckman.minecraft.util.Logging;
+import jakarta.inject.Provider;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
 import org.jvnet.hk2.annotations.Contract;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
-import org.mvplugins.multiverse.core.command.MVCommandManager;
-import org.mvplugins.multiverse.core.event.world.MVWorldLoadedEvent;
-import org.mvplugins.multiverse.core.event.world.MVWorldUnloadedEvent;
-import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
-import org.mvplugins.multiverse.core.world.WorldManager;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.external.vavr.Tuple;
-import org.mvplugins.multiverse.external.vavr.Tuple2;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandManager;
+import org.jetbrains.annotations.NotNull;
+import io.vavr.Tuple;
+import io.vavr.Tuple2;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStoreProvider;
@@ -32,7 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
+import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 /**
  * Abstract implementation of GroupManager with no persistence of groups.
@@ -43,22 +40,19 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
     static final String DEFAULT_GROUP_NAME = "default";
     protected final Map<String, WorldGroup> groupNamesMap = new LinkedHashMap<>();
     protected final MultiverseInventories plugin;
-    protected final MVCommandManager commandManager;
+    protected final Provider<MVCommandManager> commandManager;
     protected final InventoriesConfig inventoriesConfig;
     protected final ProfileContainerStoreProvider profileContainerStoreProvider;
-    protected final WorldManager worldManager;
 
     AbstractWorldGroupManager(
             @NotNull MultiverseInventories plugin,
-            @NotNull MVCommandManager commandManager,
+            @NotNull Provider<MVCommandManager> commandManager,
             @NotNull InventoriesConfig config,
-            @NotNull ProfileContainerStoreProvider profileContainerStoreProvider,
-            @NotNull WorldManager worldManager) {
+            @NotNull ProfileContainerStoreProvider profileContainerStoreProvider) {
         this.plugin = plugin;
         this.commandManager = commandManager;
         this.inventoriesConfig = config;
         this.profileContainerStoreProvider = profileContainerStoreProvider;
-        this.worldManager = worldManager;
 
         Bukkit.getPluginManager().registerEvents(new WorldChangeListener(), plugin);
     }
@@ -91,9 +85,8 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
                 worldGroups.add(worldGroup);
             }
         }
-        // Only use the default group for worlds managed by MV-Core
         if (worldGroups.isEmpty() && inventoriesConfig.getDefaultUngroupedWorlds() &&
-                this.worldManager.isWorld(worldName)) {
+                Bukkit.getWorld(worldName) != null) {
             Logging.finer("Returning default group for world: " + worldName);
             worldGroups.add(getDefaultGroup());
         }
@@ -152,9 +145,7 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
         if (getGroup(DEFAULT_GROUP_NAME) != null) {
             return;
         }
-        World defaultWorld = worldManager.getDefaultWorld()
-                .flatMap(LoadedMultiverseWorld::getBukkitWorld)
-                .fold(() -> Bukkit.getWorlds().get(0), world -> world);
+        World defaultWorld = Bukkit.getWorlds().getFirst();
         World defaultNether = Bukkit.getWorld(defaultWorld.getName() + "_nether");
         World defaultEnd = Bukkit.getWorld(defaultWorld.getName() + "_the_end");
         WorldGroup worldGroup = new WorldGroup(this, profileContainerStoreProvider, inventoriesConfig, DEFAULT_GROUP_NAME);
@@ -243,7 +234,7 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
     @Override
     public void checkForConflicts(MVCommandIssuer issuer) {
         if (issuer == null) {
-            issuer = commandManager.getCommandIssuer(Bukkit.getConsoleSender());
+            issuer = commandManager.get().getCommandIssuer(Bukkit.getConsoleSender());
         }
         issuer.sendInfo(MVInvi18n.CONFLICT_CHECKING);
         GroupingConflictResult groupingConflictResult = checkForConflicts();
@@ -266,21 +257,11 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
 
     private class WorldChangeListener implements Listener {
         @EventHandler
-        void onMVWorldLoad(MVWorldLoadedEvent event) {
-            groupNamesMap.values().forEach(group -> group.addApplicableWorld(event.getWorld().getName()));
-        }
-
-        @EventHandler
-        void onMVWorldUnload(MVWorldUnloadedEvent event) {
-            groupNamesMap.values().forEach(group -> group.removeApplicableWorld(event.getWorld().getName()));
-        }
-
-        @EventHandler
         void onWorldLoad(WorldLoadEvent event) {
             groupNamesMap.values().forEach(group -> group.addApplicableWorld(event.getWorld().getName()));
         }
 
-        @EventHandler
+        @EventHandler(ignoreCancelled = true, priority = org.bukkit.event.EventPriority.MONITOR)
         void onWorldUnload(WorldUnloadEvent event) {
             groupNamesMap.values().forEach(group -> group.removeApplicableWorld(event.getWorld().getName()));
         }

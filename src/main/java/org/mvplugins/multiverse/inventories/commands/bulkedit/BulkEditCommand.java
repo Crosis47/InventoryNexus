@@ -2,17 +2,17 @@ package org.mvplugins.multiverse.inventories.commands.bulkedit;
 
 import org.jetbrains.annotations.ApiStatus;
 import org.jvnet.hk2.annotations.Contract;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
-import org.mvplugins.multiverse.core.utils.StringFormatter;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Subcommand;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import org.mvplugins.multiverse.inventories.internal.utils.StringFormatter;
+import co.aikar.commands.annotation.Subcommand;
+import jakarta.inject.Inject;
 import org.mvplugins.multiverse.inventories.commands.InventoriesCommand;
 import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditAction;
 import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditCreator;
 import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditResult;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
-import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
+import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 @Contract
 @ApiStatus.Internal

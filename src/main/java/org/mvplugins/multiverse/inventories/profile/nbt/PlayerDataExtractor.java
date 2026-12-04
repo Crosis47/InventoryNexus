@@ -7,7 +7,7 @@ import com.viaversion.nbt.tag.ListTag;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.ApiStatus;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import io.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.profile.data.ProfileData;
 import org.mvplugins.multiverse.inventories.profile.data.ProfileDataSnapshot;
 import org.mvplugins.multiverse.inventories.share.Sharables;

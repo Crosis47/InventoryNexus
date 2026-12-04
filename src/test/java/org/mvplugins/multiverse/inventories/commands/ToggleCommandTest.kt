@@ -20,9 +20,9 @@ class ToggleCommandTest : AbstractCommandTest() {
     @Test
     fun `Toggle last_location on and off`() {
         assertFalse(config.activeOptionalShares.contains(Sharables.LAST_LOCATION))
-        server.dispatchCommand(console, "mvinv toggle last_location")
+        server.dispatchCommand(console, "inventorynexus toggle last_location")
         assertTrue(config.activeOptionalShares.contains(Sharables.LAST_LOCATION))
-        server.dispatchCommand(console, "mvinv toggle last_location")
+        server.dispatchCommand(console, "in toggle last_location")
         assertFalse(config.activeOptionalShares.contains(Sharables.LAST_LOCATION))
     }
 

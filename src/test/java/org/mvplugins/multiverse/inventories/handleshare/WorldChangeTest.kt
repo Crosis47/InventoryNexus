@@ -4,8 +4,6 @@ import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.inventory.ItemStack
-import org.mvplugins.multiverse.core.world.WorldManager
-import org.mvplugins.multiverse.core.world.options.CreateWorldOptions
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
 import org.mvplugins.multiverse.inventories.share.Sharables
@@ -20,18 +18,16 @@ class WorldChangeTest : TestWithMockBukkit() {
         inventoriesConfig = serviceLocator.getActiveService(InventoriesConfig::class.java).takeIf { it != null } ?: run {
             throw IllegalStateException("InventoriesConfig is not available as a service")
         }
-        val worldManager = serviceLocator.getActiveService(WorldManager::class.java).takeIf { it != null } ?: run {
-            throw IllegalStateException("WorldManager is not available as a service") }
 
         writeResourceToConfigFile("/gameplay/world_change_groups.yml", "groups.yml")
         multiverseInventories.reloadConfig()
 
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world1")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world2")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world3")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world4")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("ungrouped")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("default")).isSuccess)
+        server.addSimpleWorld("world1")
+        server.addSimpleWorld("world2")
+        server.addSimpleWorld("world3")
+        server.addSimpleWorld("world4")
+        server.addSimpleWorld("ungrouped")
+        server.addSimpleWorld("default")
     }
 
     @Test

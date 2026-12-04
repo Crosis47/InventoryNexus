@@ -61,7 +61,7 @@ public sealed class ProfileFileKey extends GlobalProfileKey permits ProfileKey {
                 dataName,
                 playerUUID,
                 playerName,
-                Objects.hashCode(containerType, dataName, playerUUID, playerName));
+                Objects.hashCode(containerType, dataName, playerUUID));
     }
 
     protected ProfileFileKey(ContainerType containerType, String dataName, UUID playerUUID, String playerName, int hashCode) {
@@ -92,6 +92,10 @@ public sealed class ProfileFileKey extends GlobalProfileKey permits ProfileKey {
         return dataName;
     }
 
+    public ProfileScope scope() {
+        return ProfileScope.of(containerType, dataName, GlobalProfileKey.of(playerUUID, playerName));
+    }
+
     public boolean isSameFile(ProfileFileKey other) {
         return Objects.equal(getContainerType(), other.getContainerType()) &&
                 Objects.equal(getDataName(), other.getDataName()) &&
@@ -101,7 +105,8 @@ public sealed class ProfileFileKey extends GlobalProfileKey permits ProfileKey {
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
-        if (!(o instanceof ProfileKey that)) return false;
+        if (o == null || getClass() != o.getClass()) return false;
+        ProfileFileKey that = (ProfileFileKey) o;
         return getContainerType() == that.getContainerType() &&
                 Objects.equal(getDataName(), that.getDataName()) &&
                 Objects.equal(getPlayerUUID(), that.getPlayerUUID());

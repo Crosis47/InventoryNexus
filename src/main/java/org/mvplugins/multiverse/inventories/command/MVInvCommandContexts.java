@@ -2,15 +2,15 @@ package org.mvplugins.multiverse.inventories.command;
 
 import com.google.common.base.Strings;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.MVCommandManager;
-import org.mvplugins.multiverse.core.utils.REPatterns;
-import org.mvplugins.multiverse.external.acf.commands.BukkitCommandExecutionContext;
-import org.mvplugins.multiverse.external.acf.commands.CommandContexts;
-import org.mvplugins.multiverse.external.acf.commands.InvalidCommandArgument;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.external.vavr.control.Option;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandManager;
+import org.mvplugins.multiverse.inventories.internal.utils.REPatterns;
+import co.aikar.commands.BukkitCommandExecutionContext;
+import co.aikar.commands.CommandContexts;
+import co.aikar.commands.InvalidCommandArgument;
+import jakarta.inject.Inject;
+import org.jetbrains.annotations.NotNull;
+import io.vavr.control.Option;
+import io.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.profile.PlayerNamesMapper;
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
@@ -63,6 +63,18 @@ public final class MVInvCommandContexts {
         commandContexts.registerContext(Sharable.class, this::parseSharable);
         commandContexts.registerContext(Shares.class, this::parseShares);
         commandContexts.registerContext(WorldGroup.class, this::parseWorldGroup);
+        commandContexts.registerContext(ProfileWorld.class, this::parseProfileWorld);
+    }
+
+    private ProfileWorld parseProfileWorld(BukkitCommandExecutionContext context) {
+        String name = context.popFirstArg();
+        var loaded = org.bukkit.Bukkit.getWorld(name);
+        if (loaded != null) {
+            return new ProfileWorld(loaded.getName());
+        }
+        return profileDataSource.listContainerDataNames(org.mvplugins.multiverse.inventories.profile.key.ContainerType.WORLD)
+                .stream().filter(candidate -> candidate.equalsIgnoreCase(name)).findFirst().map(ProfileWorld::new)
+                .orElseThrow(() -> new InvalidCommandArgument("Unknown world: " + name));
     }
 
     private ProfileType parseProfileType(BukkitCommandExecutionContext context) {

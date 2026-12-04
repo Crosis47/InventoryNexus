@@ -3,9 +3,12 @@ package org.mvplugins.multiverse.inventories.handleshare;
 import com.dumptruckman.minecraft.util.Logging;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
+import org.mvplugins.multiverse.inventories.history.InventoryHistory;
 import org.mvplugins.multiverse.inventories.event.ShareHandlingEvent;
 import org.mvplugins.multiverse.inventories.profile.data.ProfileDataSnapshot;
+import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile;
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
+import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStore;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStoreProvider;
@@ -13,7 +16,9 @@ import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.mvplugins.multiverse.inventories.util.FutureNow;
 
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -28,14 +33,22 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
     protected final ProfileDataSource profileDataStore;
     protected final InventoriesConfig inventoriesConfig;
     protected final WorldGroupManager worldGroupManager;
+    protected final ProfileOwnership ownership;
+    protected final InventoryHistory history;
     protected final ProfileContainerStore worldProfileContainerStore;
     private final PlayerShareHandlingState playerShareHandlingState;
 
     ShareHandler(MultiverseInventories inventories, Player player) {
+        this(inventories, player, false);
+    }
+
+    ShareHandler(MultiverseInventories inventories, Player player, boolean modeOnly) {
         this.player = player;
-        this.affectedProfiles = new AffectedProfiles();
 
         this.inventories = inventories;
+        this.ownership = inventories.getServiceLocator().getService(ProfileOwnership.class);
+        this.history = inventories.getServiceLocator().getService(InventoryHistory.class);
+        this.affectedProfiles = new AffectedProfiles(ownership, modeOnly);
         this.profileDataStore = inventories.getServiceLocator().getService(ProfileDataSource.class);
         this.inventoriesConfig = inventories.getServiceLocator().getService(InventoriesConfig.class);
         this.worldGroupManager = inventories.getServiceLocator().getService(WorldGroupManager.class);
@@ -51,6 +64,14 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
      */
     public CompletableFuture<Void> handleSharing() {
         long startTime = System.nanoTime();
+        boolean checkpoint = inventories.getStorageRuntime().usesMariaDb() && !(this instanceof WriteOnlyShareHandler);
+        if (checkpoint) {
+            try {
+                inventories.getStorageRuntime().checkHealthy();
+            } catch (RuntimeException error) {
+                throw new ProfileLoadException(player.getName(), error);
+            }
+        }
         this.prepareProfiles();
         ShareHandlingEvent event = this.createEvent();
         Bukkit.getPluginManager().callEvent(event);
@@ -59,15 +80,37 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
             return CompletableFuture.completedFuture(null);
         }
         logAffectedProfilesCount();
+        List<PlayerProfile> incoming = loadIncomingProfiles();
+        captureHistory();
+        if (!incoming.isEmpty() && (this instanceof GameModeShareHandler || this instanceof WorldChangeShareHandler)) {
+            inventories.getServiceLocator().getService(PlayerInventoryCheckpoints.class).beforeProfileSwitch(player);
+        }
         ProfileDataSnapshot snapshot = getSnapshot();
-        updatePlayer();
-        CompletableFuture<Void> future = updateProfiles(snapshot);
+        CompletableFuture<Void> future;
+        if (checkpoint) {
+            try {
+                future = updateProfiles(snapshot);
+                if (!future.isDone()) {
+                    throw new IllegalStateException("The MariaDB checkpoint must finish before changing live player data");
+                }
+                future.join();
+            } catch (RuntimeException error) {
+                throw new ProfileLoadException(player.getName(), error);
+            }
+            updatePlayer(incoming);
+        } else {
+            updatePlayer(incoming);
+            future = updateProfiles(snapshot);
+        }
         double timeTaken = (System.nanoTime() - startTime) / 1000000.0;
         logHandlingComplete(timeTaken, event);
         return future;
     }
 
     protected abstract void prepareProfiles();
+
+    protected void captureHistory() {
+    }
 
     protected abstract ShareHandlingEvent createEvent();
 
@@ -84,14 +127,33 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
 
     private ProfileDataSnapshot getSnapshot() {
         ProfileDataSnapshot profileDataSnapshot = new ProfileDataSnapshot();
-        Sharables.enabled().forEach(sharable -> sharable.getHandler().updateProfile(profileDataSnapshot, player));
+        var shares = Sharables.noneOf();
+        affectedProfiles.getWriteProfiles().forEach(profile -> shares.addAll(profile.getShares()));
+        shares.forEach(sharable -> sharable.getHandler().updateProfile(profileDataSnapshot, player));
         return profileDataSnapshot;
     }
 
-    private void updatePlayer() {
+    private List<PlayerProfile> loadIncomingProfiles() {
+        try {
+            var pending = affectedProfiles.getReadProfiles().stream()
+                    .map(profile -> profileDataStore.getPlayerProfile(profile.getProfileKey())).toList();
+            FutureNow.get(CompletableFuture.allOf(pending.toArray(CompletableFuture[]::new)));
+            return pending.stream().map(CompletableFuture::join).toList();
+        } catch (RuntimeException error) {
+            throw new ProfileLoadException(player.getName(), error);
+        }
+    }
+
+    private void updatePlayer(List<PlayerProfile> incoming) {
         playerShareHandlingState.setPlayerAffectedProfiles(player, affectedProfiles);
-        for (PersistingProfile readProfile : affectedProfiles.getReadProfiles()) {
-            ShareHandlingUpdater.updatePlayer(inventories, player, readProfile);
+        try {
+            var requested = affectedProfiles.getReadProfiles();
+            var loaded = incoming.iterator();
+            for (PersistingProfile readProfile : requested) {
+                ShareHandlingUpdater.applyProfile(player, readProfile, loaded.next());
+            }
+        } finally {
+            playerShareHandlingState.removePlayerAffectedProfiles(player);
         }
     }
 
@@ -103,8 +165,7 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
         return CompletableFuture.allOf(affectedProfiles.getWriteProfiles()
                 .stream()
                 .map(writeProfile -> updatePersistingProfile(writeProfile, snapshot))
-                .toArray(CompletableFuture[]::new))
-                .thenRun(() -> playerShareHandlingState.removePlayerAffectedProfiles(player));
+                .toArray(CompletableFuture[]::new));
     }
 
     private CompletableFuture<Void> updatePersistingProfile(PersistingProfile persistingProfile, ProfileDataSnapshot snapshot) {

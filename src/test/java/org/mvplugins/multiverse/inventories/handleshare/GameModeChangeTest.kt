@@ -4,8 +4,6 @@ import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.inventory.ItemStack
-import org.mvplugins.multiverse.core.world.WorldManager
-import org.mvplugins.multiverse.core.world.options.CreateWorldOptions
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
 import org.mvplugins.multiverse.inventories.share.Sharables
@@ -27,9 +25,6 @@ class GameModeChangeTest : TestWithMockBukkit() {
         inventoriesConfig = serviceLocator.getActiveService(InventoriesConfig::class.java).takeIf { it != null } ?: run {
             throw IllegalStateException("InventoriesConfig is not available as a service")
         }
-        val worldManager = serviceLocator.getActiveService(WorldManager::class.java).takeIf { it != null } ?: run {
-            throw IllegalStateException("WorldManager is not available as a service")
-        }
 
         writeResourceToConfigFile("/gameplay/gamemode_change_groups.yml", "groups.yml")
         multiverseInventories.reloadConfig()
@@ -41,8 +36,8 @@ class GameModeChangeTest : TestWithMockBukkit() {
         creativeItems[0] = ItemStack.of(Material.HOPPER, 64)
         creativeItems[1] = ItemStack.of(Material.CAMPFIRE, 64)
 
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("ungrouped")).isSuccess)
+        server.addSimpleWorld("world")
+        server.addSimpleWorld("ungrouped")
     }
 
     @Test

@@ -1,7 +1,7 @@
 package org.mvplugins.multiverse.inventories.share;
 
 import org.bukkit.Location;
-import org.mvplugins.multiverse.core.world.location.UnloadedWorldLocation;
+import org.mvplugins.multiverse.inventories.internal.world.location.UnloadedWorldLocation;
 import org.mvplugins.multiverse.inventories.util.LegacyParsers;
 import org.mvplugins.multiverse.inventories.util.RespawnLocation;
 

@@ -8,8 +8,8 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginManager;
 import org.jetbrains.annotations.NotNull;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.vavr.control.Option;
+import jakarta.inject.Inject;
+import io.vavr.control.Option;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 
 import java.util.Collection;

@@ -17,76 +17,77 @@ public enum Perm {
     /**
      * Permission for /mvinv info.
      */
-    COMMAND_INFO(new Permission("multiverse.inventories.info", "Displays information about a world or group.", PermissionDefault.OP)),
+    COMMAND_INFO(new Permission("inventorynexus.info", "Displays information about a world or group.", PermissionDefault.OP)),
     /**
      * Permission for /mvinv list.
      */
-    COMMAND_LIST(new Permission("multiverse.inventories.list", "Displays a list of groups.", PermissionDefault.OP)),
+    COMMAND_LIST(new Permission("inventorynexus.list", "Displays a list of groups.", PermissionDefault.OP)),
     /**
      * Permission for /mvinv reload.
      */
-    COMMAND_RELOAD(new Permission("multiverse.inventories.reload", "Reloads config file.", PermissionDefault.OP)),
+    COMMAND_RELOAD(new Permission("inventorynexus.reload", "Reloads config file.", PermissionDefault.OP)),
     /**
      * Permission for /mvinv import.
      */
-    COMMAND_IMPORT(new Permission("multiverse.inventories.import", "Imports data from MultiInv/WorldInventories", PermissionDefault.OP)),
+    COMMAND_IMPORT(new Permission("inventorynexus.import", "Imports data from MultiInv/WorldInventories", PermissionDefault.OP)),
     /**
      * Permission for /mvinv group.
      */
-    COMMAND_GROUP(new Permission("multiverse.inventories.group", "Begins a conversation about groups.",
+    COMMAND_GROUP(new Permission("inventorynexus.group", "Begins a conversation about groups.",
             PermissionDefault.OP)),
     /**
      * Permission for /mvinv addworld.
      */
-    COMMAND_ADDWORLD(new Permission("multiverse.inventories.addworlds", "Adds a world to a world group",
+    COMMAND_ADDWORLD(new Permission("inventorynexus.addworlds", "Adds a world to a world group",
             PermissionDefault.OP)),
     /**
      * Permission for /mvinv remvoveworld.
      */
-    COMMAND_RMWORLD(new Permission("multiverse.inventories.removeworlds", "Removes a world from a world group",
+    COMMAND_RMWORLD(new Permission("inventorynexus.removeworlds", "Removes a world from a world group",
             PermissionDefault.OP)),
     /**
      * Permission for /mvinv addshare.
      */
-    COMMAND_ADDSHARES(new Permission("multiverse.inventories.addshares", "Adds share(s) to a world group",
+    COMMAND_ADDSHARES(new Permission("inventorynexus.addshares", "Adds share(s) to a world group",
             PermissionDefault.OP)),
     /**
      * Permission for /mvinv rmshare.
      */
-    COMMAND_RMSHARES(new Permission("multiverse.inventories.removeshares", "Removes share(s) from a world group",
+    COMMAND_RMSHARES(new Permission("inventorynexus.removeshares", "Removes share(s) from a world group",
             PermissionDefault.OP)),
     /**
      * Permission for /mvinv creategroup.
      */
-    COMMAND_CREATEGROUP(new Permission("multiverse.inventories.creategroup", "Creates a world group",
+    COMMAND_CREATEGROUP(new Permission("inventorynexus.creategroup", "Creates a world group",
             PermissionDefault.OP)),
     /**
      * Permission for /mvinv deletegroup.
      */
-    COMMAND_DELETEGROUP(new Permission("multiverse.inventories.deletegroup", "Deletes a world group",
+    COMMAND_DELETEGROUP(new Permission("inventorynexus.deletegroup", "Deletes a world group",
             PermissionDefault.OP)),
     /**
      * Permissions for /mvinv spawn.
      */
-    COMMAND_SPAWN(new Permission("multiverse.inventories.spawn.self", "teleport yourself to group spawn",
+    COMMAND_SPAWN(new Permission("inventorynexus.spawn.self", "teleport yourself to group spawn",
             PermissionDefault.OP)),
     /**
      * Permissions for /mvinv spawn.
      */
-    COMMAND_SPAWN_OTHER(new Permission("multiverse.inventories.spawn.other", "teleport other to group spawn",
+    COMMAND_SPAWN_OTHER(new Permission("inventorynexus.spawn.other", "teleport other to group spawn",
             PermissionDefault.OP)),
     /**
      * Permission for debug command.
      */
-    COMMAND_DEBUG(new Permission("multiverse.inventories.debug", "Spams the console a bunch.", PermissionDefault.OP)),
+    COMMAND_DEBUG(new Permission("inventorynexus.debug", "Inspect InventoryNexus diagnostics.", PermissionDefault.OP)),
+    COMMAND_LAST_LOCATION(new Permission("inventorynexus.lastlocation", "Teleport to a stored location.", PermissionDefault.OP)),
     /**
      * Permission for bypassing all groups.
      */
-    BYPASS_GROUP_ALL(new Permission("mvinv.bypass.group.*", "", PermissionDefault.FALSE)),
+    BYPASS_GROUP_ALL(new Permission("inventorynexus.bypass.group.*", "", PermissionDefault.FALSE)),
     /**
      * Permission prefix for bypassing groups.
      */
-    BYPASS_GROUP("mvinv.bypass.group.") {
+    BYPASS_GROUP("inventorynexus.bypass.group.") {
         private String getBypassMessage(Player player, String name) {
             return "Player: " + player.getName() + " has bypass perms for group: " + name;
         }
@@ -94,11 +95,11 @@ public enum Perm {
     /**
      * Permission for bypassing all worlds.
      */
-    BYPASS_WORLD_ALL(new Permission("mvinv.bypass.world.*", "", PermissionDefault.FALSE)),
+    BYPASS_WORLD_ALL(new Permission("inventorynexus.bypass.world.*", "", PermissionDefault.FALSE)),
     /**
      * Permission prefix for bypassing worlds.
      */
-    BYPASS_WORLD("mvinv.bypass.world.") {
+    BYPASS_WORLD("inventorynexus.bypass.world.") {
         private String getBypassMessage(Player player, String name) {
             return "Player: " + player.getName() + " has bypass perms for world: " + name;
         }
@@ -106,11 +107,11 @@ public enum Perm {
     /**
      * Permission for bypassing all worlds.
      */
-    BYPASS_GAME_MODE_ALL(new Permission("mvinv.bypass.gamemode.*", "", PermissionDefault.FALSE)),
+    BYPASS_GAME_MODE_ALL(new Permission("inventorynexus.bypass.gamemode.*", "", PermissionDefault.FALSE)),
     /**
      * Permission prefix for bypassing worlds.
      */
-    BYPASS_GAME_MODE("mvinv.bypass.gamemode.") {
+    BYPASS_GAME_MODE("inventorynexus.bypass.gamemode.") {
         private String getBypassMessage(Player player, String name) {
             return "Player: " + player.getName() + " has bypass perms for game mode: " + name;
         }
@@ -118,7 +119,7 @@ public enum Perm {
     /**
      * Permissions for bypassing all world/groups inventory handling.
      */
-    BYPASS_ALL(new Permission("mvinv.bypass.*", "Allows bypassing all of your groups/worlds and constantly use "
+    BYPASS_ALL(new Permission("inventorynexus.bypass.*", "Allows bypassing all of your groups/worlds and constantly use "
             + "the same inventory", PermissionDefault.FALSE));
 
     private Permission perm = null;

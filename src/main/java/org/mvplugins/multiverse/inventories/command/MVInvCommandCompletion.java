@@ -5,13 +5,12 @@ import org.bukkit.Bukkit;
 import org.bukkit.generator.WorldInfo;
 import org.jetbrains.annotations.NotNull;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.MVCommandCompletions;
-import org.mvplugins.multiverse.core.command.MVCommandManager;
-import org.mvplugins.multiverse.core.config.handle.PropertyModifyAction;
-import org.mvplugins.multiverse.core.utils.StringFormatter;
-import org.mvplugins.multiverse.external.acf.commands.BukkitCommandCompletionContext;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandManager;
+import org.mvplugins.multiverse.inventories.internal.config.handle.PropertyModifyAction;
+import org.mvplugins.multiverse.inventories.internal.utils.StringFormatter;
+import co.aikar.commands.BukkitCommandCompletionContext;
+import jakarta.inject.Inject;
+import io.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.dataimport.DataImportManager;
 import org.mvplugins.multiverse.inventories.profile.PlayerNamesMapper;
@@ -34,7 +33,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import static org.mvplugins.multiverse.core.utils.StringFormatter.addonToCommaSeperated;
+import static org.mvplugins.multiverse.inventories.internal.utils.StringFormatter.addonToCommaSeperated;
 
 @Service
 public final class MVInvCommandCompletion {
@@ -60,7 +59,7 @@ public final class MVInvCommandCompletion {
         this.playerNamesMapper = playerNamesMapper;
         this.profileDataSource = profileDataSource;
 
-        MVCommandCompletions commandCompletions = mvCommandManager.getCommandCompletions();
+        var commandCompletions = mvCommandManager.getCommandCompletions();
         commandCompletions.registerAsyncCompletion("dataimporters", this::suggestDataImporters);
         commandCompletions.registerStaticCompletion("mvinvconfigs", inventoriesConfig.getStringPropertyHandle().getAllPropertyNames());
         commandCompletions.registerAsyncCompletion("mvinvconfigvalues", this::suggestConfigValues);

@@ -2,10 +2,10 @@ package org.mvplugins.multiverse.inventories.view;
 
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.core.locale.message.MessageReplacement;
+import org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
-import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
+import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 /**
  * Represents the status of an inventory data load operation.

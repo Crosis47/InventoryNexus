@@ -3,8 +3,6 @@ package org.mvplugins.multiverse.inventories.profile
 import org.bukkit.Material
 import org.bukkit.inventory.ItemStack
 import org.mockbukkit.mockbukkit.entity.PlayerMock
-import org.mvplugins.multiverse.core.world.WorldManager
-import org.mvplugins.multiverse.core.world.options.CreateWorldOptions
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey
@@ -25,11 +23,9 @@ class PlayerNameChangeTest : TestWithMockBukkit() {
         playerNamesMapper = serviceLocator.getService(PlayerNamesMapper::class.java).takeIf { it != null } ?: run {
             throw IllegalStateException("PlayerNamesMapper is not available as a service") }
 
-        val worldManager = serviceLocator.getActiveService(WorldManager::class.java).takeIf { it != null } ?: run {
-            throw IllegalStateException("WorldManager is not available as a service") }
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world_nether")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("test")).isSuccess)
+        server.addSimpleWorld("world")
+        server.addSimpleWorld("world_nether")
+        server.addSimpleWorld("test")
 
         val worldGroupManager = serviceLocator.getActiveService(WorldGroupManager::class.java).takeIf { it != null } ?: run {
             throw IllegalStateException("WorldGroupManager is not available as a service") }

@@ -1,10 +1,10 @@
 package org.mvplugins.multiverse.inventories.commands.bulkedit.playerprofile;
 
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.flag.CommandFlag;
-import org.mvplugins.multiverse.core.command.flag.CommandFlagsManager;
-import org.mvplugins.multiverse.core.command.flag.FlagBuilder;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
+import org.mvplugins.multiverse.inventories.internal.command.flag.CommandFlag;
+import org.mvplugins.multiverse.inventories.internal.command.flag.CommandFlagsManager;
+import org.mvplugins.multiverse.inventories.internal.command.flag.FlagBuilder;
+import jakarta.inject.Inject;
 
 @Service
 final class IncludeGroupsWorldsFlag extends FlagBuilder {

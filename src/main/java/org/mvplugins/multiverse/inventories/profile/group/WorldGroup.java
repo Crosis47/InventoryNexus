@@ -3,7 +3,7 @@ package org.mvplugins.multiverse.inventories.profile.group;
 import com.dumptruckman.minecraft.util.Logging;
 import org.bukkit.Bukkit;
 import org.jetbrains.annotations.ApiStatus;
-import org.mvplugins.multiverse.core.utils.matcher.MatcherGroup;
+import org.mvplugins.multiverse.inventories.internal.utils.matcher.MatcherGroup;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainer;
@@ -28,6 +28,7 @@ public final class WorldGroup {
     private final Set<String> configWorlds = new LinkedHashSet<>();
     private final Shares shares = Sharables.noneOf();
     private final Shares disabledShares = Sharables.noneOf();
+    private java.util.List<String> gamemodeShares;
     private String spawnWorld = null;
     private EventPriority spawnPriority = EventPriority.NORMAL;
 
@@ -54,6 +55,15 @@ public final class WorldGroup {
      */
     public String getName() {
         return this.name;
+    }
+
+    /** An absent override inherits the global list. An empty override separates every mode. */
+    public java.util.Optional<java.util.List<String>> getGamemodeShares() {
+        return java.util.Optional.ofNullable(gamemodeShares);
+    }
+
+    void setGamemodeShares(java.util.List<String> rules) {
+        this.gamemodeShares = java.util.List.copyOf(rules);
     }
 
     /**
@@ -190,7 +200,7 @@ public final class WorldGroup {
      * @return True if specified world is part of this group.
      */
     public boolean containsWorld(String worldName) {
-        return this.applicableWorlds.contains(worldName.toLowerCase());
+        return this.matcherGroup.matches(worldName.toLowerCase(java.util.Locale.ROOT));
     }
 
     /**

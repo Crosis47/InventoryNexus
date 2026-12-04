@@ -10,10 +10,11 @@ import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
-import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStoreProvider;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 
+import java.util.ArrayList;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
@@ -53,28 +54,40 @@ public final class SingleShareWriter<T> {
     }
 
     public CompletableFuture<Void> write(T value, boolean save) {
-        if (sharable.isOptional() &&
-                !inventories.getServiceLocator().getService(InventoriesConfig.class).getActiveOptionalShares().contains(sharable)) {
-            Logging.finer("Skipping write for optional share: " + sharable);
+        return write(value, save, false);
+    }
+
+    public CompletableFuture<Void> writeModeDeparture(T value) {
+        return write(value, false, true);
+    }
+
+    private CompletableFuture<Void> write(T value, boolean save, boolean modeOnly) {
+        var locator = inventories.getServiceLocator();
+        var config = locator.getService(InventoriesConfig.class);
+        var groups = locator.getService(WorldGroupManager.class).getGroupsForWorld(worldName);
+        if (sharable.isOptional() && (!config.getActiveOptionalShares().contains(sharable)
+                || (groups.isEmpty() && !config.getUseOptionalsForUngroupedWorlds()))) {
             return CompletableFuture.completedFuture(null);
         }
-        Logging.finer("Writing single share: " + sharable.getNames()[0]);
-        var profileContainerStoreProvider = this.inventories.getServiceLocator().getService(ProfileContainerStoreProvider.class);
-        profileContainerStoreProvider.getStore(ContainerType.WORLD)
-                .getContainer(worldName)
-                .getPlayerData(profileType, this.player)
-                .thenAccept(profile -> writeNewValueToProfile(profile, value, save));
-
-        return CompletableFuture.allOf(this.inventories.getServiceLocator().getService(WorldGroupManager.class)
-                .getGroupsForWorld(worldName)
-                .stream()
-                .map(worldGroup -> {
-                    if (!worldGroup.getApplicableShares().contains(sharable)) {
-                        return CompletableFuture.completedFuture(null);
-                    }
-                    return worldGroup.getGroupProfileContainer().getPlayerData(profileType, this.player)
-                            .thenCompose(profile -> writeNewValueToProfile(profile, value, save));
-                })
+        var ownership = locator.getService(ProfileOwnership.class);
+        var keys = new ArrayList<ProfileKey>();
+        boolean commonGroupOwner = false;
+        for (var group : groups) {
+            if (group.getApplicableShares().contains(sharable)) {
+                var key = group.getGroupProfileContainer().getProfileKey(profileType, player);
+                if (modeOnly && ownership.sharedInAllModes(key).contains(sharable)) {
+                    commonGroupOwner = true;
+                } else {
+                    keys.add(ownership.resolve(key, sharable));
+                }
+            }
+        }
+        var worldKey = ProfileKey.of(ContainerType.WORLD, worldName, profileType, player);
+        if (!modeOnly || (!commonGroupOwner && !ownership.sharedInAllModes(worldKey).contains(sharable))) {
+            keys.add(ownership.resolve(worldKey, sharable));
+        }
+        return CompletableFuture.allOf(keys.stream().distinct()
+                .map(key -> profileDataSource.getPlayerProfile(key).thenCompose(profile -> writeNewValueToProfile(profile, value, save)))
                 .toArray(CompletableFuture[]::new));
     }
 

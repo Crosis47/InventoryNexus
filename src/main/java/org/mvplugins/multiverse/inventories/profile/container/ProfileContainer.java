@@ -4,7 +4,7 @@ import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.profile.ProfileCacheManager;
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
-import org.mvplugins.multiverse.inventories.profile.key.ProfileFileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileScope;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile;
@@ -88,8 +88,13 @@ public final class ProfileContainer {
      * @param player Player to remove data for.
      * @return
      */
+    @Deprecated
     public CompletableFuture<Void> deletePlayerFile(OfflinePlayer player) {
-        return profileDataSource.deletePlayerFile(ProfileFileKey.of(type, name, player));
+        return deletePlayerProfiles(player);
+    }
+
+    public CompletableFuture<Void> deletePlayerProfiles(OfflinePlayer player) {
+        return profileDataSource.deletePlayerProfiles(ProfileScope.of(type, name, player));
     }
 
     /**

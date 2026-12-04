@@ -82,6 +82,10 @@ public final class ProfileKey extends ProfileFileKey {
         return profileType;
     }
 
+    public ProfileKey forProfileType(ProfileType type) {
+        return Objects.equal(profileType, type) ? this : new ProfileKey(containerType, dataName, type, playerUUID, playerName);
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;

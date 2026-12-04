@@ -1,144 +1,121 @@
 package org.mvplugins.multiverse.inventories.profile;
 
-import com.dumptruckman.minecraft.util.Logging;
-import org.jetbrains.annotations.NotNull;
+import jakarta.inject.Inject;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.vavr.control.Option;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
-import org.mvplugins.multiverse.inventories.profile.key.ProfileFileKey;
-import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.Arrays;
-import java.util.Collections;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 @Service
 final class ProfileFilesLocator {
 
     private static final String JSON = ".json";
-
-    private final File worldFolder;
-    private final File groupFolder;
-    private final File globalFolder;
+    private final Path root;
 
     @Inject
-    ProfileFilesLocator(@NotNull MultiverseInventories plugin) throws IOException {
-        // Make the data folders
-        plugin.getDataFolder().mkdirs();
+    ProfileFilesLocator(MultiverseInventories plugin) throws IOException {
+        root = plugin.getDataFolder().toPath().toAbsolutePath().normalize();
+        Files.createDirectories(root.resolve("worlds"));
+        Files.createDirectories(root.resolve("groups"));
+        Files.createDirectories(root.resolve("players"));
+    }
 
-        // Check if the data file exists.  If not, create it.
-        this.worldFolder = new File(plugin.getDataFolder(), "worlds");
-        if (!this.worldFolder.exists()) {
-            if (!this.worldFolder.mkdirs()) {
-                throw new IOException("Could not create world folder!");
-            }
+    private Path containerRoot(ContainerType type) {
+        return root.resolve(switch (type) {
+            case WORLD -> "worlds";
+            case GROUP -> "groups";
+        });
+    }
+
+    private Path containerPath(ContainerType type, String name) {
+        var base = containerRoot(type);
+        var path = base.resolve(name).normalize();
+        if (Path.of(name).isAbsolute() || !path.startsWith(base) || path.equals(base)) {
+            throw new IllegalArgumentException("Invalid profile scope: " + name);
         }
-        this.groupFolder = new File(plugin.getDataFolder(), "groups");
-        if (!this.groupFolder.exists()) {
-            if (!this.groupFolder.mkdirs()) {
-                throw new IOException("Could not create group folder!");
-            }
+        return path;
+    }
+
+    File playerProfile(ContainerType type, String name, String playerName) {
+        return containerPath(type, name).resolve(profileFileName(playerName)).toFile();
+    }
+
+    File globalProfile(UUID uuid) {
+        return root.resolve("players").resolve(uuid + JSON).toFile();
+    }
+
+    File legacyGlobalProfile(String name) {
+        return root.resolve("players").resolve(profileFileName(name)).toFile();
+    }
+
+    File nameIndex() {
+        return root.resolve("playernames.json").toFile();
+    }
+
+    List<String> listContainers(ContainerType type) {
+        var base = containerRoot(type);
+        try (var entries = Files.walk(base)) {
+            return entries.filter(path -> !path.equals(base))
+                    .filter(path -> (path.getParent().equals(base) && Files.isDirectory(path)) || isJsonProfile(path))
+                    .map(path -> isJsonProfile(path) ? path.getParent() : path)
+                    .filter(path -> !path.equals(base))
+                    .distinct()
+                    .sorted(Comparator.naturalOrder())
+                    .map(path -> base.relativize(path).toString().replace(File.separatorChar, '/'))
+                    .toList();
+        } catch (NoSuchFileException absent) {
+            return List.of();
+        } catch (IOException error) {
+            throw new UncheckedIOException("Could not list profile scopes in " + base, error);
         }
-        this.globalFolder = new File(plugin.getDataFolder(), "players");
-        if (!this.globalFolder.exists()) {
-            if (!this.globalFolder.mkdirs()) {
-                throw new IOException("Could not create player folder!");
-            }
+    }
+
+    List<String> listPlayerProfiles(ContainerType type, String name) {
+        return list(containerPath(type, name), ProfileFilesLocator::isJsonProfile).stream()
+                .map(ProfileFilesLocator::withoutExtension)
+                .toList();
+    }
+
+    List<String> listGlobalProfiles() {
+        return list(root.resolve("players"), ProfileFilesLocator::isJsonProfile).stream()
+                .map(ProfileFilesLocator::withoutExtension)
+                .toList();
+    }
+
+    private static List<Path> list(Path directory, Predicate<Path> include) {
+        try (var entries = Files.list(directory)) {
+            return entries.filter(include).sorted().toList();
+        } catch (NoSuchFileException absent) {
+            return List.of();
+        } catch (IOException error) {
+            throw new UncheckedIOException("Could not list profiles in " + directory, error);
         }
     }
 
-    File getWorldFolder() {
-        return worldFolder;
+    private static boolean isJsonProfile(Path path) {
+        return Files.isRegularFile(path) && path.getFileName().toString().endsWith(JSON);
     }
 
-    File getGroupFolder() {
-        return groupFolder;
+    private static String withoutExtension(Path path) {
+        var fileName = path.getFileName().toString();
+        return fileName.substring(0, fileName.length() - JSON.length());
     }
 
-    File getContainerFolder(ContainerType type) {
-        return switch (type) {
-            case GROUP -> this.groupFolder;
-            case WORLD -> this.worldFolder;
-        };
-    }
-
-    List<File> listProfileContainerFolders(ContainerType type) {
-        return Option.of(getContainerFolder(type).listFiles())
-                .map(filesList -> Arrays.stream(filesList)
-                        .filter(File::isDirectory)
-                        .toList())
-                .getOrElse(Collections::emptyList);
-    }
-
-    File getProfileContainerFolder(ContainerType type, String folderName) {
-        File folder = new File(getContainerFolder(type), folderName);
-        if (!folder.exists() && !folder.mkdirs()) {
-            Logging.severe("Could not create profile container folder!");
+    private static String profileFileName(String playerName) {
+        if (playerName == null || playerName.isBlank() || playerName.equals(".") || playerName.equals("..")
+                || playerName.indexOf('/') >= 0 || playerName.indexOf('\\') >= 0 || playerName.indexOf(':') >= 0) {
+            throw new IllegalArgumentException("Invalid player name for JSON storage");
         }
-        return folder;
-    }
-
-    List<File> listPlayerProfileFiles(ContainerType type, String dataName) {
-        return Option.of(getProfileContainerFolder(type, dataName).listFiles())
-                .map(filesList -> Arrays.stream(filesList)
-                        .filter(File::isFile)
-                        .toList())
-                .getOrElse(Collections::emptyList);
-    }
-
-    /**
-     * Retrieves the data file for a player based on a given world/group name.
-     *
-     * @param profileKey The profile target to get the file
-     * @return The data file for a player.
-     */
-    File getPlayerProfileFile(ProfileFileKey profileKey) {
-        return getPlayerProfileFile(profileKey.getContainerType(), profileKey.getDataName(), profileKey.getPlayerName());
-    }
-
-    /**
-     * Retrieves the data file for a player based on a given world/group name.
-     *
-     * @param type       Indicates whether data is for group or world.
-     * @param dataName   The name of the group or world.
-     * @param playerName The name of the player.
-     * @return The data file for a player.
-     */
-    File getPlayerProfileFile(ContainerType type, String dataName, String playerName) {
-        File jsonPlayerFile = new File(getProfileContainerFolder(type, dataName), playerName + JSON);
-        Logging.finer("got data file: %s. Type: %s, DataName: %s, PlayerName: %s",
-                jsonPlayerFile.getPath(), type, dataName, playerName);
-        return jsonPlayerFile;
-    }
-
-    File getGlobalFolder() {
-        return this.globalFolder;
-    }
-
-    List<File> listGlobalFiles() {
-       return Option.of(this.globalFolder.listFiles())
-               .map(filesList -> Arrays.stream(filesList)
-                       .filter(File::isFile)
-                       .toList())
-               .getOrElse(Collections::emptyList);
-    }
-
-    File getGlobalFile(UUID playerUUID) {
-        return getGlobalFile(playerUUID.toString());
-    }
-
-    /**
-     * Retrieves the data file for a player for their global data.
-     *
-     * @param playerIdentifier The name of the file (player name or UUID) without extension.
-     * @return The data file for a player.
-     */
-    File getGlobalFile(String playerIdentifier) {
-        return new File(globalFolder, playerIdentifier + JSON);
+        return playerName + JSON;
     }
 }

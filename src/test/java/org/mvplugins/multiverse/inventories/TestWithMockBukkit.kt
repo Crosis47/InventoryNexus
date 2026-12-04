@@ -8,9 +8,7 @@ import org.bukkit.configuration.serialization.ConfigurationSerialization
 import org.bukkit.inventory.ItemStack
 import org.mockbukkit.mockbukkit.MockBukkit
 import org.mockbukkit.mockbukkit.inventory.ItemStackMock
-import org.mvplugins.multiverse.core.MultiverseCore
-import org.mvplugins.multiverse.core.config.CoreConfig
-import org.mvplugins.multiverse.core.inject.PluginServiceLocator
+import org.mvplugins.multiverse.inventories.internal.inject.PluginServiceLocator
 import org.mvplugins.multiverse.inventories.mock.MVServerMock
 import java.io.File
 import java.nio.file.Path
@@ -28,7 +26,6 @@ import kotlin.test.assertNull
 abstract class TestWithMockBukkit {
 
     protected lateinit var server: MVServerMock
-    protected lateinit var multiverseCore: MultiverseCore
     protected lateinit var multiverseInventories: MultiverseInventories
     protected lateinit var serviceLocator : PluginServiceLocator
 
@@ -37,18 +34,19 @@ abstract class TestWithMockBukkit {
         ConfigurationSerialization.registerClass(ItemStackMock::class.java)
 
         server = MockBukkit.mock(MVServerMock())
-        multiverseCore = MockBukkit.load(MultiverseCore::class.java)
-        multiverseCore.serviceLocator.getService(CoreConfig::class.java).globalDebug = 3
         multiverseInventories = MockBukkit.load(MultiverseInventories::class.java)
+        kotlin.test.assertTrue(multiverseInventories.isEnabled)
         serviceLocator = multiverseInventories.serviceLocator
         assertNotNull(server.commandMap)
     }
 
     @AfterTest
     fun tearDownMockBukkit() {
-        server.pluginManager.disablePlugin(multiverseInventories)
-        server.pluginManager.disablePlugin(multiverseCore)
-        MockBukkit.unmock()
+        try {
+            if (::multiverseInventories.isInitialized) server.pluginManager.disablePlugin(multiverseInventories)
+        } finally {
+            MockBukkit.unmock()
+        }
         Logging.warning("Unmocked")
     }
 

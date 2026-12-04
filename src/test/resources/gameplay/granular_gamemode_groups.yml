@@ -1,0 +1,12 @@
+groups:
+  survival:
+    worlds: [world, survival_nether]
+    shares: [all]
+  creative:
+    worlds: [creative]
+    shares: [all]
+    gamemode-shares: [all]
+  isolated:
+    worlds: [isolated]
+    shares: [all]
+    gamemode-shares: []

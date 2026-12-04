@@ -1,14 +1,14 @@
 package org.mvplugins.multiverse.inventories.commands.bulkedit.playerprofile;
 
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
-import org.mvplugins.multiverse.core.command.queue.CommandQueueManager;
-import org.mvplugins.multiverse.core.command.queue.CommandQueuePayload;
-import org.mvplugins.multiverse.core.locale.message.Message;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandPermission;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Subcommand;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import org.mvplugins.multiverse.inventories.internal.command.queue.CommandQueueManager;
+import org.mvplugins.multiverse.inventories.internal.command.queue.CommandQueuePayload;
+import org.mvplugins.multiverse.inventories.internal.locale.message.Message;
+import co.aikar.commands.annotation.CommandPermission;
+import co.aikar.commands.annotation.Subcommand;
+import jakarta.inject.Inject;
+import org.jetbrains.annotations.NotNull;
 import org.mvplugins.multiverse.inventories.commands.InventoriesCommand;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.profile.GlobalProfile;
@@ -23,7 +23,7 @@ import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 
-import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
+import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 @Service
 final class MigrateInventorySerializationCommand extends InventoriesCommand {
@@ -44,7 +44,7 @@ final class MigrateInventorySerializationCommand extends InventoriesCommand {
     }
 
     @Subcommand("bulkedit migrate inventory-serialization nbt")
-    @CommandPermission("multiverse.inventories.bulkedit")
+    @CommandPermission("inventorynexus.bulkedit")
     void onNbtCommand(MVCommandIssuer issuer) {
         commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
                 .prompt(Message.of(MVInvi18n.BULKEDIT_PLAYERPROFILE_MIGRATEINVENTORYSERIALIZATION_NBT_CONFIRMPROMPT))
@@ -52,7 +52,7 @@ final class MigrateInventorySerializationCommand extends InventoriesCommand {
     }
 
     @Subcommand("bulkedit migrate inventory-serialization bukkit")
-    @CommandPermission("multiverse.inventories.bulkedit")
+    @CommandPermission("inventorynexus.bulkedit")
     void onBukkitCommand(MVCommandIssuer issuer) {
         commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
                 .prompt(Message.of(MVInvi18n.BULKEDIT_PLAYERPROFILE_MIGRATEINVENTORYSERIALIZATION_BUKKIT_CONFIRMPROMPT))

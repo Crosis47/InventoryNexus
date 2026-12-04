@@ -1,10 +1,9 @@
 package org.mvplugins.multiverse.inventories.util;
 
-import com.dumptruckman.minecraft.util.Logging;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.Nullable;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import io.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 
@@ -41,7 +40,10 @@ public final class ItemStackConverter {
             byte[] bytes = Base64.getDecoder().decode(string);
             return ItemStack.deserializeBytes(bytes);
         }
-        return null;
+        if (obj == null) {
+            return null;
+        }
+        throw new IllegalArgumentException("Unsupported stored item representation: " + obj.getClass().getSimpleName());
     }
 
     @Nullable
@@ -53,9 +55,7 @@ public final class ItemStackConverter {
             // let ConfigurationSerialization handle it
             return itemStack;
         }
-        return Try.of(() -> Base64.getEncoder().encodeToString(itemStack.serializeAsBytes()))
-                .onFailure(e -> Logging.severe("Could not byte serialize item stack: %s", e.getMessage()))
-                .getOrNull();
+        return Base64.getEncoder().encodeToString(itemStack.serializeAsBytes());
     }
 
     public static boolean hasByteSerializeSupport() {

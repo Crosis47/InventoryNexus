@@ -3,20 +3,20 @@ package org.mvplugins.multiverse.inventories.commands;
 import com.github.benmanes.caffeine.cache.stats.CacheStats;
 import org.bukkit.entity.Player;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.command.MVCommandIssuer;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandCompletion;
-import org.mvplugins.multiverse.external.acf.commands.annotation.CommandPermission;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Flags;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Subcommand;
-import org.mvplugins.multiverse.external.acf.commands.annotation.Syntax;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import co.aikar.commands.annotation.CommandCompletion;
+import co.aikar.commands.annotation.CommandPermission;
+import co.aikar.commands.annotation.Flags;
+import co.aikar.commands.annotation.Subcommand;
+import co.aikar.commands.annotation.Syntax;
+import jakarta.inject.Inject;
+import org.jetbrains.annotations.NotNull;
 import org.mvplugins.multiverse.inventories.profile.ProfileCacheManager;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
 import java.util.Map;
 
-import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
+import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 @Service
 final class CacheCommand extends InventoriesCommand {
@@ -29,7 +29,7 @@ final class CacheCommand extends InventoriesCommand {
     }
 
     @Subcommand("cache stats")
-    @CommandPermission("multiverse.inventories.cache.stats")
+    @CommandPermission("inventorynexus.cache.stats")
     void onCacheStatsCommand(MVCommandIssuer issuer) {
         Map<String, CacheStats> stats = this.ProfileCacheManager.getCacheStats();
         for (Map.Entry<String, CacheStats> entry : stats.entrySet()) {
@@ -48,13 +48,13 @@ final class CacheCommand extends InventoriesCommand {
     }
 
     @Subcommand("cache invalidate all")
-    @CommandPermission("multiverse.inventories.cache.invalidate")
+    @CommandPermission("inventorynexus.cache.invalidate")
     void onCacheClearAllCommand(MVCommandIssuer issuer) {
         this.ProfileCacheManager.clearAllCache();
     }
 
     @Subcommand("cache invalidate player")
-    @CommandPermission("multiverse.inventories.cache.invalidate")
+    @CommandPermission("inventorynexus.cache.invalidate")
     @CommandCompletion("@players")
     @Syntax("<player>")
     void onCacheClearProfileCommand(

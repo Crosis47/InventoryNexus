@@ -2,10 +2,13 @@ package org.mvplugins.multiverse.inventories.handleshare;
 
 import com.dumptruckman.minecraft.util.Logging;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
+import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroup;
 import org.mvplugins.multiverse.inventories.event.ShareHandlingEvent;
 import org.mvplugins.multiverse.inventories.event.WorldChangeShareHandlingEvent;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainer;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.share.Shares;
 import org.mvplugins.multiverse.inventories.util.Perm;
@@ -20,18 +23,39 @@ public final class WorldChangeShareHandler extends ShareHandler {
 
     private final String fromWorld;
     private final String toWorld;
+    private final ProfileType fromType;
+    private final ProfileType toType;
+    private final String fromMode;
     private final List<WorldGroup> fromWorldGroups;
     private final List<WorldGroup> toWorldGroups;
 
     public WorldChangeShareHandler(MultiverseInventories inventories, Player player, String fromWorld, String toWorld) {
+        this(inventories, player, fromWorld, toWorld, ProfileTypes.forPlayer(player), ProfileTypes.forPlayer(player), player.getGameMode().name());
+    }
+
+    public WorldChangeShareHandler(MultiverseInventories inventories, Player player, String fromWorld, String toWorld,
+                                   ProfileType fromType, ProfileType toType) {
+        this(inventories, player, fromWorld, toWorld, fromType, toType, fromType.getName());
+    }
+
+    public WorldChangeShareHandler(MultiverseInventories inventories, Player player, String fromWorld, String toWorld,
+                                   ProfileType fromType, ProfileType toType, String fromMode) {
         super(inventories, player);
         this.fromWorld = fromWorld;
         this.toWorld = toWorld;
+        this.fromType = fromType;
+        this.toType = toType;
+        this.fromMode = fromMode;
 
         // Get any groups we may need to save stuff to.
         this.fromWorldGroups = worldGroupManager.getGroupsForWorld(fromWorld);
         // Get any groups we may need to load stuff from.
         this.toWorldGroups = worldGroupManager.getGroupsForWorld(toWorld);
+    }
+
+    @Override
+    protected void captureHistory() {
+        history.capture(player, fromWorld, fromType, fromMode, HistoryTrigger.WORLD_CHANGE);
     }
 
     @Override
@@ -48,7 +72,7 @@ public final class WorldChangeShareHandler extends ShareHandler {
         } else if (inventoriesConfig.getAlwaysWriteWorldProfile()) {
             // Write to world profile to ensure data is saved incase bypass is removed
             affectedProfiles.addWriteProfile(
-                    worldProfileContainerStore.getContainer(fromWorld).getProfileKey(player),
+                    worldProfileContainerStore.getContainer(fromWorld).getProfileKey(fromType, player),
                     (fromWorldGroups.isEmpty() && !inventoriesConfig.getUseOptionalsForUngroupedWorlds())
                             ? Sharables.standard()
                             : Sharables.enabled()
@@ -97,8 +121,9 @@ public final class WorldChangeShareHandler extends ShareHandler {
             if (!isPlayerAffectedByChange(worldGroup)) {
                 return;
             }
-            if (isFromWorldNotInToWorldGroup(worldGroup)) {
-                addReadProfileForWorldGroup(worldGroup);
+            boolean stayedInGroup = fromWorldGroups.contains(worldGroup);
+            if (!stayedInGroup || !fromType.equals(toType)) {
+                addReadProfileForWorldGroup(worldGroup, stayedInGroup);
             }
             handledShares.addAll(worldGroup.getApplicableShares());
             handledShares.addAll(worldGroup.getDisabledShares());
@@ -116,22 +141,17 @@ public final class WorldChangeShareHandler extends ShareHandler {
             return Perm.BYPASS_GROUP.hasBypass(player, worldGroup.getName());
         }
 
-        private boolean isFromWorldNotInToWorldGroup(WorldGroup worldGroup) {
-            if (inventoriesConfig.getDefaultUngroupedWorlds()
-                    && !worldGroupManager.hasConfiguredGroup(fromWorld)
-                    && worldGroup.equals(worldGroupManager.getDefaultGroup())) {
-                return false;
-            }
-            return !worldGroup.containsWorld(fromWorld);
-        }
-
-        private void addReadProfileForWorldGroup(WorldGroup worldGroup) {
+        private void addReadProfileForWorldGroup(WorldGroup worldGroup, boolean stayedInGroup) {
+            var key = worldGroup.getGroupProfileContainer().getProfileKey(toType, player);
             Shares applicableShares = Sharables.fromShares(worldGroup.getApplicableShares());
+            if (stayedInGroup) {
+                applicableShares.removeAll(ownership.sharedInAllModes(key));
+            }
             if (!inventoriesConfig.getApplyLastLocationForAllTeleports()) {
                 Logging.finer("Removing lastLocation from applicableShares as it is not applied for all teleports");
                 applicableShares.remove(Sharables.LAST_LOCATION);
             }
-            affectedProfiles.addReadProfile(worldGroup.getGroupProfileContainer().getProfileKey(player), applicableShares);
+            affectedProfiles.addReadProfile(key, applicableShares);
         }
 
         private void useToWorldForMissingShares() {
@@ -148,7 +168,7 @@ public final class WorldChangeShareHandler extends ShareHandler {
             }
             Logging.finer("%s are left unhandled, defaulting to toWorld", unhandledShares);
             affectedProfiles.addReadProfile(
-                    worldProfileContainerStore.getContainer(toWorld).getProfileKey(player),
+                    worldProfileContainerStore.getContainer(toWorld).getProfileKey(toType, player),
                     unhandledShares
             );
         }
@@ -160,27 +180,35 @@ public final class WorldChangeShareHandler extends ShareHandler {
 
         private void conditionallyAddWriteProfiles() {
             fromWorldGroups.forEach(this::conditionallyAddWriteProfileForGroup);
-            Shares sharesToWrite = inventoriesConfig.getAlwaysWriteWorldProfile()
-                    ? Sharables.enabled()
-                    : Sharables.enabledOf().setSharing(handledShares, false);
+            Shares sharesToWrite = fromWorldGroups.isEmpty() && !inventoriesConfig.getUseOptionalsForUngroupedWorlds()
+                    ? Sharables.standardOf() : Sharables.enabledOf();
+            if (!inventoriesConfig.getAlwaysWriteWorldProfile()) {
+                sharesToWrite.removeAll(handledShares);
+            }
             if (!sharesToWrite.isEmpty()) {
                 affectedProfiles.addWriteProfile(
-                        worldProfileContainerStore.getContainer(fromWorld).getProfileKey(player),
+                        worldProfileContainerStore.getContainer(fromWorld).getProfileKey(fromType, player),
                         sharesToWrite);
             }
         }
 
         private void conditionallyAddWriteProfileForGroup(WorldGroup worldGroup) {
-            if (!worldGroup.containsWorld(toWorld)) {
-                addWriteProfileForGroup(worldGroup);
+            boolean stayedInGroup = toWorldGroups.contains(worldGroup);
+            if (!stayedInGroup || !fromType.equals(toType)) {
+                addWriteProfileForGroup(worldGroup, stayedInGroup);
             }
             handledShares.addAll(worldGroup.getApplicableShares());
             handledShares.addAll(worldGroup.getDisabledShares());
         }
 
-        void addWriteProfileForGroup(WorldGroup worldGroup) {
+        void addWriteProfileForGroup(WorldGroup worldGroup, boolean stayedInGroup) {
             ProfileContainer container = worldGroup.getGroupProfileContainer();
-            affectedProfiles.addWriteProfile(container.getProfileKey(player), worldGroup.getApplicableShares());
+            var key = container.getProfileKey(fromType, player);
+            Shares shares = Sharables.fromShares(worldGroup.getApplicableShares());
+            if (stayedInGroup) {
+                shares.removeAll(ownership.sharedInAllModes(key));
+            }
+            affectedProfiles.addWriteProfile(key, shares);
         }
     }
 }

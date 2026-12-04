@@ -2,8 +2,6 @@ package org.mvplugins.multiverse.inventories.profile
 
 import com.dumptruckman.minecraft.util.Logging
 import org.bukkit.Bukkit
-import org.mvplugins.multiverse.core.world.WorldManager
-import org.mvplugins.multiverse.core.world.options.CreateWorldOptions
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager
 import org.mvplugins.multiverse.inventories.share.Sharables
@@ -23,12 +21,9 @@ class WorldGroupManagerTest : TestWithMockBukkit() {
                 throw IllegalStateException("WorldGroupManager is not available as a service")
             }
 
-        val worldManager = serviceLocator.getActiveService(WorldManager::class.java).takeIf { it != null } ?: run {
-            throw IllegalStateException("WorldManager is not available as a service")
-        }
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world_nether")).isSuccess)
-        assertTrue(worldManager.createWorld(CreateWorldOptions.worldName("world_the_end")).isSuccess)
+        server.addSimpleWorld("world")
+        server.addSimpleWorld("world_nether")
+        server.addSimpleWorld("world_the_end")
     }
 
     @Test

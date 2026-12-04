@@ -9,13 +9,15 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.ApiStatus;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.external.jetbrains.annotations.Nullable;
+import jakarta.inject.Inject;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.handleshare.SingleShareReader;
 import org.mvplugins.multiverse.inventories.handleshare.SingleShareWriter;
+import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
+import org.mvplugins.multiverse.inventories.history.InventoryHistory;
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainer;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStoreProvider;
@@ -300,6 +302,10 @@ public final class InventoryDataProvider {
 
         // Run Bukkit API calls on the main thread
         Bukkit.getScheduler().runTask(inventories, () -> {
+            if (!onlinePlayer.isOnline() || !onlinePlayer.getWorld().getName().equalsIgnoreCase(worldName)) {
+                return;
+            }
+            inventories.getServiceLocator().getService(InventoryHistory.class).capture(onlinePlayer, HistoryTrigger.ADMIN_EDIT);
             onlinePlayer.getInventory().setContents(newContents);
             onlinePlayer.getInventory().setArmorContents(newArmor);
             onlinePlayer.getInventory().setItemInOffHand(newOffHand);

@@ -1,0 +1,302 @@
+package org.mvplugins.multiverse.inventories.profile;
+
+import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile;
+import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
+import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileScope;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.logging.Logger;
+
+/** The warmed MariaDB state and its durable, bounded write queue. */
+final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
+
+    private final MariaDbProfileStorage database;
+    private final DatabaseJournal journal;
+    private final int capacity;
+    private final Logger logger;
+    private final AtomicInteger pending = new AtomicInteger();
+    private final Map<DatabaseState.Key, String> profiles;
+    private final Map<UUID, GlobalProfile.Snapshot> globals;
+    private Map<UUID, String> names;
+    private CompletableFuture<Void> writes = CompletableFuture.completedFuture(null);
+    private volatile Throwable flushFailure;
+
+    MariaDbLiveStorage(MariaDbProfileStorage database, DatabaseJournal journal, int capacity, Logger logger) throws IOException {
+        this.database = database;
+        this.journal = journal;
+        this.capacity = capacity;
+        this.logger = logger;
+        for (var entry : journal.entries()) {
+            database.apply(DatabaseJournal.read(entry)).join();
+            DatabaseJournal.committed(entry);
+        }
+        var state = database.readState().join();
+        profiles = new HashMap<>(state.profiles());
+        globals = new HashMap<>(state.globals());
+        names = state.names();
+    }
+
+    void checkHealthy() {
+        if (flushFailure != null || pending.get() >= capacity) {
+            throw new IllegalStateException("InventoryNexus cannot commit MariaDB profiles. Pending writes are saved for restart.", flushFailure);
+        }
+    }
+
+    void checkLogin(UUID player) {
+        checkHealthy();
+        database.checkOnline(player).join();
+    }
+
+    String status() {
+        return "MariaDB | pending writes " + pending.get() + (flushFailure == null ? "" : " | restart required for recovery");
+    }
+
+    @Override
+    public synchronized CompletableFuture<Optional<PlayerProfile>> readProfile(ProfileKey key) {
+        return complete(() -> Optional.ofNullable(profiles.get(key(key))).map(PlayerProfileJsonSerializer::decodeRecord)
+                .filter(values -> !values.isEmpty())
+                .map(values -> PlayerProfileJsonSerializer.deserialize(key, values)));
+    }
+
+    @Override
+    public synchronized CompletableFuture<Void> writeProfile(PlayerProfile snapshot) {
+        return complete(() -> {
+            var key = key(ProfileKey.fromPlayerProfile(snapshot));
+            var payload = profiles.get(key);
+            var values = PlayerProfileJsonSerializer.serialize(snapshot,
+                    payload == null ? Map.of() : PlayerProfileJsonSerializer.decodeRecord(payload));
+            replaceProfiles(List.of(new DatabaseState.ProfileEdit(key,
+                    values.isEmpty() ? null : PlayerProfileJsonSerializer.encodeRecord(values))));
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized CompletableFuture<List<String>> listProfileTypes(ProfileScope scope) {
+        return CompletableFuture.completedFuture(profiles.keySet().stream().filter(key -> key.matches(scope))
+                .map(DatabaseState.Key::type).sorted().toList());
+    }
+
+    @Override
+    public synchronized CompletableFuture<Void> deleteProfiles(ProfileScope scope, List<ProfileType> types) {
+        return complete(() -> {
+            replaceProfiles(types.stream().map(type -> new DatabaseState.ProfileEdit(DatabaseState.Key.of(scope, type.getName()), null)).toList());
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized CompletableFuture<Void> deleteScope(ProfileScope scope) {
+        return complete(() -> {
+            replaceProfiles(scopeDeletes(scope));
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized CompletableFuture<Void> cloneProfiles(ProfileScope from, ProfileScope to, List<ProfileType> types) {
+        return complete(() -> {
+            if (!from.equals(to)) {
+                replaceProfiles(types.stream().map(type -> cloneProfile(from, to, type.getName())).toList());
+            }
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized CompletableFuture<Void> cloneScope(ProfileScope from, ProfileScope to) {
+        return complete(() -> {
+            if (!from.equals(to)) {
+                var incoming = profiles.keySet().stream().filter(key -> key.matches(from))
+                        .map(key -> cloneProfile(from, to, key.type())).toList();
+                if (!incoming.isEmpty()) {
+                    var edits = new ArrayList<>(scopeDeletes(to));
+                    edits.addAll(incoming);
+                    replaceProfiles(edits);
+                }
+            }
+            return null;
+        });
+    }
+
+    private DatabaseState.ProfileEdit cloneProfile(ProfileScope from, ProfileScope to, String type) {
+        var payload = profiles.get(DatabaseState.Key.of(from, type));
+        if (payload != null) {
+            PlayerProfileJsonSerializer.decodeRecord(payload);
+        }
+        return new DatabaseState.ProfileEdit(DatabaseState.Key.of(to, type), payload);
+    }
+
+    private List<DatabaseState.ProfileEdit> scopeDeletes(ProfileScope scope) {
+        return profiles.keySet().stream().filter(key -> key.matches(scope))
+                .map(key -> new DatabaseState.ProfileEdit(key, null)).toList();
+    }
+
+    private void replaceProfiles(List<DatabaseState.ProfileEdit> edits) {
+        if (!edits.isEmpty()) {
+            commit(DatabaseState.Edit.profiles(edits));
+            for (var edit : edits) {
+                if (edit.payload() == null) {
+                    profiles.remove(edit.key());
+                } else {
+                    profiles.put(edit.key(), edit.payload());
+                }
+            }
+        }
+    }
+
+    @Override
+    public CompletableFuture<Void> migratePlayerName(String oldName, String newName) {
+        return CompletableFuture.completedFuture(null);
+    }
+
+    @Override
+    public synchronized CompletableFuture<Optional<GlobalProfile>> readGlobalProfile(GlobalProfileKey key) {
+        return CompletableFuture.completedFuture(Optional.ofNullable(globals.get(key.getPlayerUUID())).map(MariaDbLiveStorage::profile));
+    }
+
+    @Override
+    public synchronized CompletableFuture<Void> writeGlobalProfile(GlobalProfile.Snapshot snapshot) {
+        return complete(() -> {
+            replaceGlobal(snapshot);
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized CompletableFuture<GlobalProfile.Snapshot> modifyGlobalProfile(GlobalProfileKey key, Consumer<GlobalProfile> change) {
+        return complete(() -> {
+            var previous = globals.get(key.getPlayerUUID());
+            var profile = previous == null ? new GlobalProfile(key.getPlayerUUID(), key.getPlayerName(), "", false) : profile(previous);
+            change.accept(profile);
+            var snapshot = profile.snapshot();
+            replaceGlobal(snapshot);
+            return snapshot;
+        });
+    }
+
+    private void replaceGlobal(GlobalProfile.Snapshot snapshot) {
+        UUID player = snapshot.uuid();
+        if (!snapshot.equals(globals.get(player))) {
+            commit(DatabaseState.Edit.global(player, snapshot));
+            globals.put(player, snapshot);
+        }
+    }
+
+    @Override
+    public synchronized CompletableFuture<Void> deleteGlobalProfile(GlobalProfileKey key) {
+        return complete(() -> {
+            UUID player = key.getPlayerUUID();
+            if (!globals.containsKey(player)) {
+                throw new IllegalStateException("No global profile exists for " + player);
+            }
+            commit(DatabaseState.Edit.global(player, null));
+            globals.remove(player);
+            return null;
+        });
+    }
+
+    @Override
+    public synchronized CompletableFuture<List<String>> listContainers(ContainerType type) {
+        return CompletableFuture.completedFuture(profiles.keySet().stream().filter(key -> key.scopeType() == type)
+                .map(DatabaseState.Key::scopeName).distinct().sorted().toList());
+    }
+
+    @Override
+    public synchronized CompletableFuture<List<String>> listPlayerNames(ContainerType type, String name) {
+        return CompletableFuture.completedFuture(profiles.keySet().stream()
+                .filter(key -> key.scopeType() == type && key.scopeName().equals(name))
+                .map(key -> names.getOrDefault(key.player(), key.player().toString())).distinct().sorted().toList());
+    }
+
+    @Override
+    public synchronized CompletableFuture<List<UUID>> listGlobalPlayerIds() {
+        return CompletableFuture.completedFuture(globals.keySet().stream().sorted().toList());
+    }
+
+    @Override
+    public synchronized CompletableFuture<Map<UUID, String>> readPlayerNames() {
+        return CompletableFuture.completedFuture(names);
+    }
+
+    @Override
+    public synchronized CompletableFuture<Void> writePlayerNames(Map<UUID, String> names) {
+        return complete(() -> {
+            if (names.values().stream().map(name -> name.toLowerCase(Locale.ROOT)).distinct().count() != names.size()) {
+                throw new IllegalArgumentException("Duplicate player names in the MariaDB name index");
+            }
+            if (!this.names.equals(names)) {
+                var edit = DatabaseState.Edit.names(names);
+                commit(edit);
+                this.names = edit.names();
+            }
+            return null;
+        });
+    }
+
+    private void commit(DatabaseState.Edit edit) {
+        if (pending.get() >= capacity) {
+            throw new IllegalStateException("InventoryNexus has reached the MariaDB journal capacity");
+        }
+        try {
+            var entry = journal.append(edit);
+            pending.incrementAndGet();
+            writes = writes.thenCompose(ignored -> database.apply(edit)).thenRun(() -> {
+                DatabaseJournal.committed(entry);
+                pending.decrementAndGet();
+            }).whenComplete((ignored, error) -> {
+                if (error != null && flushFailure == null) {
+                    flushFailure = error;
+                    logger.severe("InventoryNexus MariaDB writes paused. The journal will be replayed on startup. " + error.getMessage());
+                }
+            });
+        } catch (IOException error) {
+            throw new UncheckedIOException("Could not checkpoint the MariaDB player data", error);
+        }
+    }
+
+    @Override
+    public void close() {
+        try {
+            writes.get(30, TimeUnit.SECONDS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+            logger.warning("InventoryNexus retained pending MariaDB writes for startup replay.");
+        } finally {
+            database.close();
+        }
+    }
+
+    private static DatabaseState.Key key(ProfileKey key) {
+        return DatabaseState.Key.of(key.scope(), key.getProfileType().getName());
+    }
+
+    private static GlobalProfile profile(GlobalProfile.Snapshot snapshot) {
+        return new GlobalProfile(snapshot.uuid(), snapshot.lastKnownName(), snapshot.lastWorld(), snapshot.loadOnLogin());
+    }
+
+    private static <T> CompletableFuture<T> complete(Supplier<T> work) {
+        try {
+            return CompletableFuture.completedFuture(work.get());
+        } catch (RuntimeException error) {
+            return CompletableFuture.failedFuture(error);
+        }
+    }
+}

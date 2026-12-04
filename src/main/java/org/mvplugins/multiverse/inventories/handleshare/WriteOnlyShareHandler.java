@@ -31,7 +31,9 @@ public final class WriteOnlyShareHandler extends ShareHandler {
     protected void prepareProfiles() {
         List<WorldGroup>  worldGroups = worldGroupManager.getGroupsForWorld(worldName);
 
-        Shares unhandledShares = Sharables.enabledOf();
+        Shares applicable = worldGroups.isEmpty() && !inventoriesConfig.getUseOptionalsForUngroupedWorlds()
+                ? Sharables.standardOf() : Sharables.enabledOf();
+        Shares unhandledShares = Sharables.fromShares(applicable);
         for (WorldGroup worldGroup : worldGroups) {
             affectedProfiles.addWriteProfile(
                     worldGroup.getGroupProfileContainer().getProfileKey(profileType, player),
@@ -41,7 +43,7 @@ public final class WriteOnlyShareHandler extends ShareHandler {
             unhandledShares.removeAll(worldGroup.getDisabledShares());
         }
         Shares sharesToWrite = inventoriesConfig.getAlwaysWriteWorldProfile()
-                ? Sharables.enabled()
+                ? applicable
                 : unhandledShares;
         if (!sharesToWrite.isEmpty()) {
             affectedProfiles.addWriteProfile(

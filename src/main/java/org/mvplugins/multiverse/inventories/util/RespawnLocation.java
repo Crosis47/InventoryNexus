@@ -11,8 +11,8 @@ import org.bukkit.util.NumberConversions;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-import org.mvplugins.multiverse.core.world.location.UnloadedWorldLocation;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.internal.world.location.UnloadedWorldLocation;
+import io.vavr.control.Try;
 
 import java.util.Locale;
 import java.util.Map;

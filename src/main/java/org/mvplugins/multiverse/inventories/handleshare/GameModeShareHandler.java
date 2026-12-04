@@ -2,6 +2,7 @@ package org.mvplugins.multiverse.inventories.handleshare;
 
 import com.dumptruckman.minecraft.util.Logging;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
+import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroup;
 import org.mvplugins.multiverse.inventories.event.GameModeChangeShareHandlingEvent;
 import org.mvplugins.multiverse.inventories.event.ShareHandlingEvent;
@@ -30,7 +31,7 @@ public final class GameModeShareHandler extends ShareHandler {
 
     public GameModeShareHandler(MultiverseInventories inventories, Player player,
                          GameMode fromGameMode, GameMode toGameMode) {
-        super(inventories, player);
+        super(inventories, player, true);
         this.fromGameMode = fromGameMode;
         this.toGameMode = toGameMode;
         this.fromType = ProfileTypes.forGameMode(fromGameMode);
@@ -46,6 +47,11 @@ public final class GameModeShareHandler extends ShareHandler {
     @Override
     protected ShareHandlingEvent createEvent() {
         return new GameModeChangeShareHandlingEvent(player, affectedProfiles, fromGameMode, toGameMode);
+    }
+
+    @Override
+    protected void captureHistory() {
+        history.capture(player, world, fromType, fromGameMode.name(), HistoryTrigger.GAME_MODE_CHANGE);
     }
 
     @Override
@@ -82,16 +88,21 @@ public final class GameModeShareHandler extends ShareHandler {
     private void addProfiles() {
         Shares handledShares = Sharables.noneOf();
         worldGroups.forEach(worldGroup -> addProfilesForWorldGroup(handledShares,worldGroup));
-        Shares unhandledShares = (worldGroups.isEmpty() && !inventoriesConfig.getUseOptionalsForUngroupedWorlds())
+        Shares applicable = (worldGroups.isEmpty() && !inventoriesConfig.getUseOptionalsForUngroupedWorlds())
                 ? Sharables.standardOf() : Sharables.enabledOf();
+        Shares unhandledShares = Sharables.fromShares(applicable);
         unhandledShares.removeAll(handledShares);
         if (!unhandledShares.isEmpty()) {
             affectedProfiles.addReadProfile(worldProfileContainerStore.getContainer(world).getProfileKey(toType, player), unhandledShares);
         }
 
         if (inventoriesConfig.getAlwaysWriteWorldProfile()) {
-            affectedProfiles.addWriteProfile(worldProfileContainerStore.getContainer(world).getProfileKey(fromType, player),
-                    inventoriesConfig.getUseOptionalsForUngroupedWorlds() ? Sharables.enabled() : Sharables.standard());
+            for (var group : worldGroups) {
+                var common = ownership.sharedInAllModes(group.getGroupProfileContainer().getProfileKey(fromType, player));
+                common.retainAll(group.getApplicableShares());
+                applicable.removeAll(common);
+            }
+            affectedProfiles.addWriteProfile(worldProfileContainerStore.getContainer(world).getProfileKey(fromType, player), applicable);
         } else {
             if (!unhandledShares.isEmpty()) {
                 affectedProfiles.addWriteProfile(worldProfileContainerStore.getContainer(world).getProfileKey(fromType, player), unhandledShares);

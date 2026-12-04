@@ -9,9 +9,9 @@ import net.luckperms.api.context.ImmutableContextSet;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.external.jakarta.annotation.PostConstruct;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import jakarta.annotation.PostConstruct;
+import jakarta.inject.Inject;
+import io.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 
 @Service

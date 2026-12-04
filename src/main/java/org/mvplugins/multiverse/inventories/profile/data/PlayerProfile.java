@@ -1,9 +1,15 @@
 package org.mvplugins.multiverse.inventories.profile.data;
 
+import org.bukkit.Location;
+import org.bukkit.inventory.ItemStack;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -73,6 +79,38 @@ public final class PlayerProfile extends ProfileDataSnapshot {
 
     public PlayerProfile clone() {
         return (PlayerProfile) super.clone();
+    }
+
+    /** Detaches built-in mutable sharables from working state for an asynchronous write. */
+    public PlayerProfile snapshotForStorage() {
+        PlayerProfile snapshot = clone();
+        snapshot.getData().replaceAll((share, value) -> copyValue(value));
+        return snapshot;
+    }
+
+    private static Object copyValue(Object value) {
+        return switch (value) {
+            case ItemStack item -> item.clone();
+            case Location location -> location.clone();
+            case Object[] array -> {
+                Object[] copy = array.clone();
+                for (int i = 0; i < copy.length; i++) {
+                    copy[i] = copyValue(copy[i]);
+                }
+                yield copy;
+            }
+            case Map<?, ?> map -> {
+                var copy = new LinkedHashMap<>();
+                map.forEach((key, entry) -> copy.put(key, copyValue(entry)));
+                yield copy;
+            }
+            case List<?> list -> {
+                var copy = new ArrayList<>(list.size());
+                list.forEach(entry -> copy.add(copyValue(entry)));
+                yield copy;
+            }
+            case null, default -> value;
+        };
     }
 
     @Override

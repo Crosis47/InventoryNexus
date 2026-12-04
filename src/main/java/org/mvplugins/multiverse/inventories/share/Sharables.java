@@ -8,11 +8,11 @@ import org.bukkit.World;
 import org.bukkit.advancement.AdvancementProgress;
 import org.bukkit.entity.EntityType;
 import org.bukkit.inventory.Inventory;
-import org.mvplugins.multiverse.core.economy.MVEconomist;
-import org.mvplugins.multiverse.core.teleportation.AsyncSafetyTeleporter;
-import org.mvplugins.multiverse.core.utils.ReflectHelper;
-import org.mvplugins.multiverse.external.vavr.control.Option;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.integration.vault.VaultIntegration;
+import org.mvplugins.multiverse.inventories.destination.LastLocationService;
+import org.mvplugins.multiverse.inventories.internal.utils.ReflectHelper;
+import io.vavr.control.Option;
+import io.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.profile.data.ProfileData;
@@ -72,8 +72,7 @@ public final class Sharables implements Shares {
     private static MultiverseInventories inventories = null;
     private static InventoriesConfig inventoriesConfig = null;
     private static WorldGroupManager worldGroupManager = null;
-    private static MVEconomist economist = null;
-    private static AsyncSafetyTeleporter safetyTeleporter = null;
+    private static LastLocationService locations;
 
     private static Attribute maxHealthAttr = null;
 
@@ -84,10 +83,9 @@ public final class Sharables implements Shares {
      */
     public static void init(MultiverseInventories inventories) {
         Sharables.inventories = inventories;
-        Sharables.economist = inventories.getServiceLocator().getService(MVEconomist.class);
-        Sharables.safetyTeleporter = inventories.getServiceLocator().getService(AsyncSafetyTeleporter.class);
         Sharables.inventoriesConfig = inventories.getServiceLocator().getService(InventoriesConfig.class);
         Sharables.worldGroupManager = inventories.getServiceLocator().getService(WorldGroupManager.class);
+        Sharables.locations = inventories.getServiceLocator().getService(LastLocationService.class);
         initMaxHealthAttr();
     }
 
@@ -656,7 +654,10 @@ public final class Sharables implements Shares {
                     if (loc == null || loc.getWorld() == null || loc.equals(player.getLocation())) {
                         return false;
                     }
-                    safetyTeleporter.to(loc).checkSafety(false).teleportSingle(player);
+                    locations.teleport(player, loc, false).exceptionally(error -> {
+                        Logging.warning("Last-location teleport failed for %s: %s", player.getName(), error.getMessage());
+                        return false;
+                    });
                     return true;
                 }
             }).serializer(new ProfileEntry(false, DataStrings.PLAYER_LAST_LOCATION),
@@ -669,12 +670,13 @@ public final class Sharables implements Shares {
     public static final Sharable<Double> ECONOMY = new Sharable.Builder<Double>("economy", Double.class,
             new SharableHandler<Double>() {
                 private boolean hasValidEconomyHandler() {
-                    if (economist.isUsingEconomyPlugin()) {
+                    if (inventoriesConfig.isIntegrationEnabled("vault") && Bukkit.getPluginManager().isPluginEnabled("Vault")
+                            && VaultIntegration.hasProvider()) {
                         return true;
                     }
                     Logging.warning("You do not have an an economy plugin with Vault. Economy sharable will not work!");
                     Logging.warning("Check that your economy and vault plugin are both working correctly.");
-                    Logging.warning("If you enabled the sharable by mistake, run '/mvinv toggle economy' to resolve this.");
+                    Logging.warning("If you enabled the sharable by mistake, run '/inventorynexus toggle economy' to resolve this.");
                     return false;
                 }
 
@@ -683,7 +685,7 @@ public final class Sharables implements Shares {
                     if (!hasValidEconomyHandler()) {
                         return;
                     }
-                    profile.set(ECONOMY, economist.getBalance(player));
+                    profile.set(ECONOMY, VaultIntegration.getBalance(player));
                 }
 
                 @Override
@@ -692,12 +694,11 @@ public final class Sharables implements Shares {
                         return false;
                     }
                     Double money = profile.get(ECONOMY);
-                    if (money == null) {
-                        economist.setBalance(player, 0);
+                    if (!VaultIntegration.setBalance(player, money == null ? 0 : money)) {
+                        Logging.warning("The Vault provider declined the balance update for %s.", player.getName());
                         return false;
                     }
-                    economist.setBalance(player, money);
-                    return true;
+                    return money != null;
                 }
             }).stringSerializer(new ProfileEntry(false, "balance")).optional()
             .altName("money").altName("econ").altName("cash").altName("balance").build();
@@ -1094,6 +1095,11 @@ public final class Sharables implements Shares {
                     LOOKUP_MAP.put(key, shares);
                 }
                 shares.add(sharable);
+            }
+            if (inventories != null && inventories.isEnabled()
+                    && (!sharable.isOptional() || inventoriesConfig.getActiveOptionalShares().contains(sharable))) {
+                enabledShares.add(sharable);
+                worldGroupManager.recalculateApplicableShares();
             }
             return true;
         }

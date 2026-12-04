@@ -2,12 +2,12 @@ package org.mvplugins.multiverse.inventories.config.handle;
 
 import com.dumptruckman.bukkit.configuration.json.JsonConfiguration;
 import org.bukkit.configuration.InvalidConfigurationException;
-import org.mvplugins.multiverse.core.config.handle.FileConfigurationHandle;
-import org.mvplugins.multiverse.core.config.migration.ConfigMigrator;
-import org.mvplugins.multiverse.core.config.node.NodeGroup;
-import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.external.jetbrains.annotations.Nullable;
-import org.mvplugins.multiverse.external.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.internal.config.handle.FileConfigurationHandle;
+import org.mvplugins.multiverse.inventories.internal.config.migration.ConfigMigrator;
+import org.mvplugins.multiverse.inventories.internal.config.node.NodeGroup;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import io.vavr.control.Try;
 
 import java.io.IOException;
 import java.nio.file.Path;

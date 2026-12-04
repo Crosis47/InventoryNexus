@@ -3,6 +3,7 @@ package org.mvplugins.multiverse.inventories.profile.bulkedit;
 import org.jetbrains.annotations.ApiStatus;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
+import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
 
 import java.util.List;
 import java.util.Map;
@@ -19,6 +20,11 @@ abstract sealed class PlayerProfileAction extends BulkEditAction<ProfileKey> per
         super(inventories, bulkProfilesPayload.globalProfileKeys());
         this.profilesAggregator = inventories.getServiceLocator().getService(PlayerProfilesAggregator.class);
         this.bulkProfilesPayload = bulkProfilesPayload;
+    }
+
+    @Override
+    protected GlobalProfileKey playerKey(ProfileKey key) {
+        return key.scope().player();
     }
 
     @Override

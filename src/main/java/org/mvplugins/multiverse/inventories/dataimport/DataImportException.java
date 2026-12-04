@@ -1,8 +1,8 @@
 package org.mvplugins.multiverse.inventories.dataimport;
 
-import org.mvplugins.multiverse.core.exceptions.MultiverseException;
-import org.mvplugins.multiverse.core.locale.message.Message;
-import org.mvplugins.multiverse.external.jetbrains.annotations.Nullable;
+import org.mvplugins.multiverse.inventories.internal.exceptions.MultiverseException;
+import org.mvplugins.multiverse.inventories.internal.locale.message.Message;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * Exception thrown when migration doesn't go well.

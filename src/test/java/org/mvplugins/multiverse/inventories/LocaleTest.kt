@@ -1,8 +1,8 @@
 package org.mvplugins.multiverse.inventories
 
 import org.mockbukkit.mockbukkit.entity.PlayerMock
-import org.mvplugins.multiverse.core.command.MVCommandManager
-import org.mvplugins.multiverse.core.locale.message.Message
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandManager
+import org.mvplugins.multiverse.inventories.internal.locale.message.Message
 import org.mvplugins.multiverse.inventories.util.MVInvi18n
 import kotlin.test.BeforeTest
 import kotlin.test.Test

@@ -9,10 +9,9 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jvnet.hk2.annotations.Service;
-import org.mvplugins.multiverse.core.utils.REPatterns;
-import org.mvplugins.multiverse.core.utils.StringFormatter;
-import org.mvplugins.multiverse.external.jakarta.annotation.PostConstruct;
-import org.mvplugins.multiverse.external.jakarta.inject.Inject;
+import org.mvplugins.multiverse.inventories.internal.utils.REPatterns;
+import org.mvplugins.multiverse.inventories.internal.utils.StringFormatter;
+import jakarta.inject.Inject;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroup;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 
@@ -29,12 +28,6 @@ final class PlaceholderExpansionHook extends PlaceholderExpansion {
     PlaceholderExpansionHook(@NotNull MultiverseInventories plugin, @NotNull WorldGroupManager worldGroupManager) {
         this.plugin = plugin;
         this.worldGroupManager = worldGroupManager;
-    }
-
-    @PostConstruct
-    @Override
-    public boolean register() {
-        return super.register();
     }
 
     @NotNull

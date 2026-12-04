@@ -34,6 +34,13 @@ public class MVServerMock extends ServerMock {
     }
 
     @Override
+    public WorldMock addSimpleWorld(@NotNull String name) {
+        WorldMock world = new MVWorldMock(new WorldCreator(name));
+        addWorld(world);
+        return world;
+    }
+
+    @Override
     public World createWorld(@NotNull WorldCreator creator) {
         WorldMock world = new MVWorldMock(creator);
         world.getWorldFolder().mkdirs();
