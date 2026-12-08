@@ -2,11 +2,19 @@ package org.mvplugins.multiverse.inventories.profile
 
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.inventory.ItemStack
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
+import org.mockbukkit.mockbukkit.MockBukkit
+import org.mvplugins.multiverse.inventories.MultiverseInventories
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
+import org.mvplugins.multiverse.inventories.mock.MVServerMock
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile
+import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditCreator
+import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditResult.Status
+import org.mvplugins.multiverse.inventories.profile.bulkedit.PlayerProfilesPayload
+import org.mvplugins.multiverse.inventories.profile.key.ContainerKey
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType.GROUP
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType.WORLD
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey
@@ -17,6 +25,7 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes.SURVIVAL
 import org.mvplugins.multiverse.inventories.share.Sharables
 import java.sql.DriverManager
 import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CompletionException
@@ -40,6 +49,86 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         "in_test_${UUID.randomUUID().toString().take(8)}_", false, 2, 0, 1200, 2, 12, Duration.ofSeconds(8))
     private val first = GlobalProfileKey.of(UUID.randomUUID(), "StorageTest")
     private val second = GlobalProfileKey.of(UUID.randomUUID(), "Destination")
+
+    @Test
+    fun `over-capacity bulk edits publish in order and preserve results across restart`() {
+        val config = YamlConfiguration.loadConfiguration(multiverseInventories.dataFolder.resolve(InventoriesConfig.CONFIG_FILENAME))
+        MockBukkit.unmock()
+        server = MockBukkit.mock(MVServerMock())
+        multiverseInventories = server.pluginManager.loadPlugin(MultiverseInventories::class.java) as MultiverseInventories
+        val root = "storage.mariadb"
+        config.set("storage.type", "mariadb")
+        config.set("$root.setup", "initialize")
+        config.set("$root.host", "127.0.0.1")
+        config.set("$root.port", settings.port())
+        config.set("$root.database", settings.database())
+        config.set("$root.username", settings.username())
+        config.set("$root.password", settings.password())
+        config.set("$root.table-prefix", settings.tablePrefix())
+        config.set("$root.verify-tls", false)
+        config.set("$root.pool-size", 2)
+        config.set("$root.queue-capacity", 2)
+        config.save(multiverseInventories.dataFolder.resolve(InventoriesConfig.CONFIG_FILENAME))
+        val library = multiverseInventories.dataFolder.toPath().resolve("lib")
+        Files.createDirectories(library)
+        val driver = Path.of(Class.forName("org.mariadb.jdbc.Driver").protectionDomain.codeSource.location.toURI())
+        Files.copy(driver, library.resolve(driver.fileName))
+        server.pluginManager.enablePlugin(multiverseInventories)
+        assertTrue(multiverseInventories.storageRuntime.usesMariaDb())
+        val locator = multiverseInventories.serviceLocator
+        val data = locator.getService(ProfileDataSource::class.java)
+        val creator = locator.getService(BulkEditCreator::class.java)
+        val players = (1..8).map { GlobalProfileKey.of(UUID.randomUUID(), "Bulk$it") }.toTypedArray()
+        val containers = arrayOf(ContainerKey.create(WORLD, "bulk-main"), ContainerKey.create(GROUP, "bulk-group"),
+            ContainerKey.create(WORLD, "bulk-other"))
+        val payload = PlayerProfilesPayload(players, containers, arrayOf(SURVIVAL), false)
+        val seed = data.forBulkEdit()
+        for (player in players) {
+            for (container in containers) {
+                val scope = ProfileScope(container, player)
+                for (type in listOf(SURVIVAL, CREATIVE)) {
+                    seed.updatePlayerProfile(PlayerProfile.newProfile(scope.forProfileType(type)).apply {
+                        set(Sharables.HEALTH, 12.0)
+                    }).join()
+                }
+            }
+        }
+        sql().use { it.execute("""
+            CREATE TRIGGER ${settings.tablePrefix()}slow_delete BEFORE DELETE ON ${settings.tablePrefix()}profiles
+            FOR EACH ROW DO SLEEP(0.02)
+        """.trimIndent()) }
+        // The second batch must clear the global profile after the first batch's login flag writes.
+        val cleared = creator.playerProfileClear(payload).execute()
+        val globals = creator.globalProfileClear(arrayOf(first, players.last()), true).execute()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+        while (!globals.isDone) {
+            assertTrue(System.nanoTime() < deadline, "Bulk edit exceeded its test deadline")
+            server.scheduler.performOneTick()
+            Thread.sleep(2)
+        }
+        assertEquals(24, cleared.join().successCount)
+        assertEquals(0, cleared.join().failureCount)
+        assertEquals(listOf(Status.STORAGE_FAILED, Status.STORED), globals.join().outcomes.map { it.status() })
+        assertEquals(1, globals.join().successCount)
+        assertEquals(1, globals.join().failureCount)
+
+        server.pluginManager.disablePlugin(multiverseInventories)
+        MariaDbProfileStorage.open(settings).join().use { reopened ->
+            for (player in players) {
+                for (container in containers) {
+                    val scope = ProfileScope(container, player)
+                    assertTrue(reopened.readProfile(scope.forProfileType(SURVIVAL)).join().isEmpty)
+                    if (player == players.last()) {
+                        assertTrue(reopened.readProfile(scope.forProfileType(CREATIVE)).join().isEmpty)
+                    } else {
+                        assertEquals(12.0, storedHealth(reopened, scope, CREATIVE))
+                        assertTrue(reopened.readGlobalProfile(player).join().orElseThrow().shouldLoadOnLogin())
+                    }
+                }
+            }
+            assertTrue(reopened.readGlobalProfile(players.last()).join().isEmpty)
+        }
+    }
 
     @Test
     fun `transient SQL failure retries in order while local checkpoints remain available`() {
@@ -122,7 +211,7 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         val error = assertFailsWith<CompletionException> { MariaDbProfileStorage.open(settings).join() }
         assertTrue(error.cause!!.message!!.contains("has not been initialized"))
         MariaDbProfileStorage.initialize(settings).join().use { storage ->
-            assertEquals(1, storage.diagnostics().schemaVersion())
+            assertEquals(2, storage.diagnostics().schemaVersion())
         }
         MariaDbProfileStorage.initialize(settings).join().close()
         sql().use { it.execute("UPDATE ${settings.tablePrefix()}schema_version SET version = 99") }
@@ -130,6 +219,67 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         val newer = assertFailsWith<CompletionException> { MariaDbProfileStorage.open(settings).join() }
         assertTrue(newer.cause!!.message!!.contains("schema version 99"))
         assertFailsWith<CompletionException> { MariaDbProfileStorage.initialize(settings).join() }
+    }
+
+    @Test
+    fun `inventory journal replays changed slots and scoped reload metadata together after restart`() {
+        val world = ProfileScope.of(WORLD, "editor-world", first).forProfileType(SURVIVAL)
+        val group = ProfileScope.of(GROUP, "editor-group", first).forProfileType(SURVIVAL)
+        val journal = DatabaseJournal(multiverseInventories.dataFolder.toPath().resolve("editor-journal"))
+        val item = ItemStack.of(Material.DIAMOND, 5)
+        val before = arrayOfNulls<ItemStack>(36).also { it[0] = item }
+        val after = arrayOfNulls<ItemStack>(36)
+        val patch = listOf(InventoryProfileChange(world, Sharables.INVENTORY, before, after),
+            InventoryProfileChange(group, Sharables.OFF_HAND, arrayOfNulls(1), arrayOf(item)))
+        val database = MariaDbProfileStorage.initialize(settings).join()
+        database.writeProfile(PlayerProfile.newProfile(world).apply {
+            set(Sharables.INVENTORY, before)
+            set(Sharables.HEALTH, 9.0)
+        }).join()
+        database.acquireWriterLease().join()
+        val trigger = "${settings.tablePrefix()}hold_edit"
+        sql().use { it.execute("""
+            CREATE TRIGGER $trigger BEFORE INSERT ON ${settings.tablePrefix()}profiles
+            FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'editor replay fixture'
+        """.trimIndent()) }
+        MariaDbLiveStorage(database, journal, 8, multiverseInventories.logger).use { live ->
+            live.modifyGlobalProfile(first, { it.addInventoryReloads(patch) }, patch).join()
+            val entry = DatabaseJournal.read(journal.entries().single())
+            assertEquals(2, entry.profiles().size)
+            assertEquals(1, entry.globals().size)
+            assertFailsWith<CompletionException> {
+                live.modifyGlobalProfile(first, { it.addInventoryReloads(patch) }, patch).join()
+            }
+        }
+        sql().use { it.execute("DROP TRIGGER $trigger") }
+        val reopened = MariaDbProfileStorage.open(settings).join()
+        reopened.acquireWriterLease().join()
+        MariaDbLiveStorage(reopened, journal, 8, multiverseInventories.logger).use { live ->
+            assertTrue(journal.entries().isEmpty())
+            val saved = live.readProfile(world).join().orElseThrow()
+            assertEquals(9.0, saved.get(Sharables.HEALTH))
+            assertTrue(saved.get(Sharables.INVENTORY).none { it != null && !it.isEmpty })
+            assertEquals(item, live.readProfile(group).join().orElseThrow().get(Sharables.OFF_HAND))
+            assertEquals(patch.map { InventoryProfileChange.reloadToken(it.owner(), it.share()) }.toSet(),
+                live.readGlobalProfile(first).join().orElseThrow().inventoryReloads())
+        }
+    }
+
+    @Test
+    fun `version one upgrades explicitly and keeps existing global metadata`() {
+        MariaDbProfileStorage.initialize(settings).join().use { storage ->
+            storage.modifyGlobalProfile(first) { it.setLastWorld("original") }.join()
+        }
+        sql().use {
+            it.execute("ALTER TABLE ${settings.tablePrefix()}global_profiles DROP COLUMN inventory_reloads")
+            it.execute("UPDATE ${settings.tablePrefix()}schema_version SET version = 1")
+        }
+        assertFailsWith<CompletionException> { MariaDbProfileStorage.open(settings).join() }
+        MariaDbProfileStorage.initialize(settings).join().use { storage ->
+            val global = storage.readGlobalProfile(first).join().orElseThrow()
+            assertEquals("original", global.lastWorld)
+            assertTrue(global.inventoryReloads().isEmpty())
+        }
     }
 
     @Test

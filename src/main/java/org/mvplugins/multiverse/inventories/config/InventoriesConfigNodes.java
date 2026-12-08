@@ -12,7 +12,6 @@ import org.mvplugins.multiverse.inventories.util.PlayerStats;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 final class InventoriesConfigNodes {
 
@@ -137,10 +136,13 @@ final class InventoriesConfigNodes {
             .serializer(new NodeSerializer<>() {
                 @Override
                 public Shares deserialize(Object o, Class<Shares> aClass) {
-                    if (o instanceof List) {
-                        return Sharables.fromList((List) o);
-                    }
-                    return Sharables.fromList(List.of(Objects.toString(o)));
+                    // Legacy configurations can specify a single share as a scalar.
+                    List<?> rules = o instanceof List<?> list ? list : List.of(o);
+                    InventoriesConfig.validateShareRules("share-handling.active-optional-shares", rules);
+                    var names = rules.stream().map(value -> value.toString().strip().toLowerCase(java.util.Locale.ROOT)).toList();
+                    var result = Sharables.fromList(names);
+                    result.removeAll(Sharables.negativeFromList(names));
+                    return result;
                 }
 
                 @Override

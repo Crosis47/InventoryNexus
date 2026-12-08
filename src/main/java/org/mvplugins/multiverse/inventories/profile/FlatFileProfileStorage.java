@@ -169,7 +169,7 @@ final class FlatFileProfileStorage implements ProfileStorage {
     }
 
     private void publish(DatabaseState.Edit edit) {
-        if (!edit.globals().isEmpty() || edit.names() == null) {
+        if (edit.names() == null) {
             throw new IllegalStateException("Invalid JSON profile journal entry");
         }
         var changed = new LinkedHashMap<File, JsonConfiguration>();
@@ -181,16 +181,13 @@ final class FlatFileProfileStorage implements ProfileStorage {
             setSection(document, key.type(), PlayerProfileJsonSerializer.mergeStored(
                     previous == null ? Map.of() : sectionMap(previous), PlayerProfileJsonSerializer.decodeRecord(row.payload())));
         }
-        changed.forEach((file, document) -> {
-            document.options().continueOnSerializationError(false);
-            atomicWrite(file, temp -> {
-                document.save(temp.toFile());
-                try (var channel = FileChannel.open(temp, StandardOpenOption.WRITE)) {
-                    channel.force(true);
-                }
-            });
-            documents.invalidate(file);
-        });
+        changed.forEach(this::writeJournalDocument);
+        for (var row : edit.globals()) {
+            var file = files.globalProfile(row.player());
+            var document = readDocumentOrNew(file);
+            applyGlobalSnapshot(document, row.snapshot());
+            writeJournalDocument(file, document);
+        }
     }
 
     private void releasePublication(Path entry, Map<File, Map<String, PlayerProfile>> byFile) {
@@ -412,6 +409,67 @@ final class FlatFileProfileStorage implements ProfileStorage {
     }
 
     @Override
+    public CompletableFuture<Void> modifyGlobalProfile(GlobalProfileKey key, Consumer<GlobalProfile> change,
+                                                        List<InventoryProfileChange> inventoryChanges) {
+        var byOwner = InventoryProfileChange.byOwner(inventoryChanges);
+        var profileFiles = byOwner.keySet().stream().map(owner -> profileFile(owner.scope()))
+                .collect(java.util.stream.Collectors.toSet());
+        var uuidFile = files.globalProfile(key.getPlayerUUID());
+        var oldFile = oldGlobalFile(key, uuidFile);
+        var allFiles = new java.util.HashSet<>(profileFiles);
+        allFiles.add(uuidFile);
+        allFiles.add(oldFile);
+        var acknowledged = new CompletableFuture<Void>();
+        synchronized (io) {
+            var published = io.queuePreparedPublication(allFiles.toArray(File[]::new), () -> {
+                var rows = byOwner.entrySet().stream().map(entry -> {
+                    var owner = entry.getKey();
+                    var document = readDocument(profileFile(owner.scope()));
+                    var section = document == null ? null : profileSection(document, owner.getProfileType().getName());
+                    return InventoryProfileChange.edit(owner, entry.getValue(), section == null ? Map.of() : sectionMap(section));
+                }).toList();
+                var current = readGlobal(key, uuidFile, oldFile);
+                var global = current == null ? new GlobalProfile(key.getPlayerUUID(), key.getPlayerName(), "", false) : current;
+                var before = global.snapshot();
+                change.accept(global);
+                var after = global.snapshot();
+                var globalEdits = before.equals(after) ? List.<DatabaseState.GlobalEdit>of()
+                        : List.of(new DatabaseState.GlobalEdit(key.getPlayerUUID(), after));
+                var edit = new DatabaseState.Edit(rows, globalEdits, Map.of(key.getPlayerUUID(), key.getPlayerName()));
+                Path journalEntry;
+                synchronized (io) {
+                    // A synchronous checkpoint submitted after this edit has already reserved the journal.
+                    // Refuse a stale draft rather than publishing two overlapping writes out of order.
+                    if (profileFiles.stream().anyMatch(accepted::containsKey)) {
+                        throw InventoryProfileChange.conflict();
+                    }
+                    checkJournalCapacity();
+                    try {
+                        journalEntry = journal.append(edit);
+                    } catch (IOException error) {
+                        throw new UncheckedIOException("Could not journal the JSON inventory edit", error);
+                    }
+                    publications.put(journalEntry, allFiles);
+                }
+                acknowledged.complete(null);
+                return () -> {
+                    publish(edit);
+                    DatabaseJournal.committed(journalEntry);
+                    synchronized (io) {
+                        publications.remove(journalEntry);
+                    }
+                };
+            }, error -> logger.log(Level.WARNING, "JSON inventory edit publication will retry from its journal.", error));
+            published.whenComplete((ignored, failure) -> {
+                if (failure != null) {
+                    acknowledged.completeExceptionally(failure);
+                }
+            });
+        }
+        return acknowledged;
+    }
+
+    @Override
     public CompletableFuture<Void> deleteGlobalProfile(GlobalProfileKey key) {
         File uuidFile = files.globalProfile(key.getPlayerUUID());
         File oldFile = oldGlobalFile(key, uuidFile);
@@ -439,14 +497,19 @@ final class FlatFileProfileStorage implements ProfileStorage {
         return document == null ? null : new GlobalProfile(key.getPlayerUUID(),
                 document.getString("playerData.lastKnownName", ""),
                 document.getString("playerData.lastWorld", ""),
-                document.getBoolean("playerData.loadOnLogin"));
+                document.getBoolean("playerData.loadOnLogin"), document.getString("playerData.inventoryReloads", ""));
     }
 
     private void saveGlobal(File file, FileConfiguration document, GlobalProfile.Snapshot snapshot) {
+        applyGlobalSnapshot(document, snapshot);
+        writeDocument(file, document);
+    }
+
+    private static void applyGlobalSnapshot(FileConfiguration document, GlobalProfile.Snapshot snapshot) {
         document.set("playerData.lastKnownName", snapshot.lastKnownName());
         document.set("playerData.lastWorld", snapshot.lastWorld());
         document.set("playerData.loadOnLogin", snapshot.loadOnLogin());
-        writeDocument(file, document);
+        document.set("playerData.inventoryReloads", snapshot.inventoryReloads().isEmpty() ? null : snapshot.inventoryReloads());
     }
 
     @Override
@@ -619,7 +682,8 @@ final class FlatFileProfileStorage implements ProfileStorage {
 
     private static GlobalProfile.Snapshot globalSnapshot(UUID uuid, FileConfiguration document) {
         return new GlobalProfile.Snapshot(uuid, document.getString("playerData.lastKnownName", ""),
-                document.getString("playerData.lastWorld", ""), document.getBoolean("playerData.loadOnLogin"));
+                document.getString("playerData.lastWorld", ""), document.getBoolean("playerData.loadOnLogin"),
+                document.getString("playerData.inventoryReloads", ""));
     }
 
     private static UUID resolveExportOwner(String name, Map<String, UUID> owners) {
@@ -657,6 +721,17 @@ final class FlatFileProfileStorage implements ProfileStorage {
 
     private void writeDocument(File file, FileConfiguration document) {
         atomicWrite(file, temp -> document.save(temp.toFile()));
+        documents.invalidate(file);
+    }
+
+    private void writeJournalDocument(File file, JsonConfiguration document) {
+        document.options().continueOnSerializationError(false);
+        atomicWrite(file, temp -> {
+            document.save(temp.toFile());
+            try (var channel = FileChannel.open(temp, StandardOpenOption.WRITE)) {
+                channel.force(true);
+            }
+        });
         documents.invalidate(file);
     }
 

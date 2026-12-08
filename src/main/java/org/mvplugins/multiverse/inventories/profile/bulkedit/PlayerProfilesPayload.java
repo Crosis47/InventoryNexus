@@ -17,6 +17,10 @@ public record PlayerProfilesPayload(@NotNull GlobalProfileKey[] globalProfileKey
                                     @NotNull ProfileType[] profileTypes,
                                     boolean includeGroupsWorlds) {
 
+    public PlayerProfilesPayload {
+        profileTypes = Arrays.stream(profileTypes).distinct().toArray(ProfileType[]::new);
+    }
+
     public Map<String, List<String>> getSummary() {
         return Map.of(
                 "Players", Arrays.stream(globalProfileKeys)

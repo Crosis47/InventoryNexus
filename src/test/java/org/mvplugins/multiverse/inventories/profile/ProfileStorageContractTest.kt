@@ -10,6 +10,10 @@ import org.junit.jupiter.api.condition.OS
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
 import org.mvplugins.multiverse.inventories.event.GameModeChangeShareHandlingEvent
+import org.mvplugins.multiverse.inventories.handleshare.ProfileOwnership
+import org.mvplugins.multiverse.inventories.handleshare.ReadOnlyShareHandler
+import org.mvplugins.multiverse.inventories.handleshare.SavedInventoryOwners
+import org.mvplugins.multiverse.inventories.handleshare.ShareTransitionOutcome
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey
@@ -164,6 +168,43 @@ class ProfileStorageContractTest : TestWithMockBukkit() {
     }
 
     @Test
+    fun `JSON inventory conflicts make no writes and a journal replays the edit with its scoped reload`() {
+        val world = world("editor-json").forProfileType(ProfileTypes.SURVIVAL)
+        val group = ProfileScope.of(ContainerType.GROUP, "editor-group", owner).forProfileType(ProfileTypes.SURVIVAL)
+        val item = ItemStack.of(Material.DIAMOND, 5)
+        val before = arrayOfNulls<ItemStack>(36).also { it[0] = item }
+        val patch = listOf(InventoryProfileChange(world, Sharables.INVENTORY, before, arrayOfNulls(36)),
+            InventoryProfileChange(group, Sharables.OFF_HAND, arrayOfNulls(1), arrayOf(item)))
+        data.updatePlayerProfile(PlayerProfile.newProfile(world).apply {
+            set(Sharables.INVENTORY, before)
+            set(Sharables.HEALTH, 9.0)
+        }).join()
+        data.updatePlayerProfile(PlayerProfile.newProfile(group).apply {
+            set(Sharables.OFF_HAND, ItemStack.of(Material.SHIELD))
+        }).join()
+        assertFailsWith<CompletionException> { data.modifyGlobalProfile(owner, { it.addInventoryReloads(patch) }, patch).join() }
+        assertTrue(data.getExistingGlobalProfile(owner).join().isEmpty)
+        assertEquals(5, data.findPlayerProfile(world).join().orElseThrow().get(Sharables.INVENTORY)[0].amount)
+        assertEquals(Material.SHIELD, data.findPlayerProfile(group).join().orElseThrow().get(Sharables.OFF_HAND).type)
+        data.deletePlayerProfile(group).join()
+
+        // Replay one entry with both profiles and the login metadata.
+        val journal = DatabaseJournal(path("json-journal"))
+        val global = GlobalProfile(owner.playerUUID, owner.playerName, "editor-json", false).apply { addInventoryReloads(patch) }
+        val worldRow = InventoryProfileChange.edit(world, listOf(patch[0]), PlayerProfileJsonSerializer.serialize(
+            data.findPlayerProfile(world).join().orElseThrow(), emptyMap()))
+        val groupRow = InventoryProfileChange.edit(group, listOf(patch[1]), emptyMap())
+        journal.append(DatabaseState.Edit(listOf(worldRow, groupRow),
+            listOf(DatabaseState.GlobalEdit(owner.playerUUID, global.snapshot())), mapOf(owner.playerUUID to owner.playerName)))
+        serviceLocator.getService(FlatFileProfileStorage::class.java).openJournal(path("json-journal"), multiverseInventories.logger)
+        assertTrue(journal.entries().isEmpty())
+        assertEquals(9.0, data.findPlayerProfile(world).join().orElseThrow().get(Sharables.HEALTH))
+        assertTrue(data.findPlayerProfile(world).join().orElseThrow().get(Sharables.INVENTORY).none { it != null && !it.isEmpty })
+        assertEquals(item, data.findPlayerProfile(group).join().orElseThrow().get(Sharables.OFF_HAND))
+        assertEquals(global.inventoryReloads(), data.getExistingGlobalProfile(owner).join().get().inventoryReloads())
+    }
+
+    @Test
     fun `missing storage is distinct from an editable empty profile`() {
         val scope = world("never-written")
         val key = scope.forProfileType(ProfileTypes.SURVIVAL)
@@ -173,6 +214,43 @@ class ProfileStorageContractTest : TestWithMockBukkit() {
         assertNull(data.getPlayerProfile(key).join().get(Sharables.HEALTH))
         assertFalse(data.listContainerDataNames(ContainerType.WORLD).contains("never-written"))
         assertTrue(data.getExistingGlobalProfile(owner).join().isEmpty)
+    }
+
+    @Test
+    fun `offline replay preserves unrelated native slots and refuses a partly matching source`() {
+        val target = server.addPlayer("ReplaySlots")
+        val global = GlobalProfileKey.of(target)
+        val policy = serviceLocator.getService(ProfileOwnership::class.java).policy()
+        val owners = SavedInventoryOwners.capture(policy, target, target.world.name, target.gameMode)
+        val owner = owners.readOwner(Sharables.INVENTORY)
+        val diamond = ItemStack.of(Material.DIAMOND, 5)
+        fun inventory(slot: Int) = arrayOfNulls<ItemStack>(36).also { it[slot] = diamond }
+        data.updatePlayerProfile(PlayerProfile.newProfile(owner).apply {
+            set(Sharables.INVENTORY, inventory(0))
+        }).join()
+        for (slot in 0..1) {
+            val patch = listOf(InventoryProfileChange(owner, Sharables.INVENTORY, inventory(slot), inventory(slot + 1)))
+            data.modifyGlobalProfile(global, { it.addInventoryReloads(patch) }, patch).join()
+        }
+        val pending = data.getExistingGlobalProfile(global).join().get().inventoryReloadSlots()
+        target.inventory.setItem(0, diamond.clone())
+        target.inventory.setItem(8, ItemStack.of(Material.GOLD_INGOT, 3))
+        repeat(2) {
+            assertEquals(ShareTransitionOutcome.APPLIED,
+                ReadOnlyShareHandler.reloadEditedInventory(multiverseInventories, target, owners, pending))
+            assertTrue(target.inventory.getItem(0)?.isEmpty != false)
+            assertTrue(target.inventory.getItem(1)?.isEmpty != false)
+            assertEquals(5, target.inventory.getItem(2)?.amount)
+            assertEquals(3, target.inventory.getItem(8)?.amount)
+        }
+
+        target.inventory.setItem(0, diamond.clone())
+        assertFailsWith<RuntimeException> {
+            ReadOnlyShareHandler.reloadEditedInventory(multiverseInventories, target, owners, pending)
+        }
+        assertEquals(5, target.inventory.getItem(0)?.amount)
+        assertEquals(5, target.inventory.getItem(2)?.amount)
+        assertEquals(3, target.inventory.getItem(8)?.amount)
     }
 
     @Test

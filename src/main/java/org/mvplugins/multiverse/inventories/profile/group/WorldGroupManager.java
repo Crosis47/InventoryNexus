@@ -4,6 +4,7 @@ import org.jetbrains.annotations.ApiStatus;
 import org.jvnet.hk2.annotations.Contract;
 import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
 import io.vavr.control.Try;
+import org.mvplugins.multiverse.inventories.handleshare.ProfileOwnership;
 
 import java.util.List;
 
@@ -18,13 +19,16 @@ public sealed interface WorldGroupManager permits AbstractWorldGroupManager {
      */
     Try<Void> load();
 
+    @ApiStatus.Internal
+    void validateSettings(ProfileOwnership.Settings settings);
+
     /**
      * <p>Retrieves the world group associated with the given name.</p>
      *
      * These groups represent the groups that define a set of worlds and what they share.
      *
      * @param groupName Name of world group to retrieve. Casing is ignored.
-     * @return The world group by the name given or null if one doesn't exist by that name.
+     * @return An editable copy of the world group or null if one doesn't exist by that name.
      */
     WorldGroup getGroup(String groupName);
 
@@ -56,8 +60,8 @@ public sealed interface WorldGroupManager permits AbstractWorldGroupManager {
     /**
      * <p>Adds or updates a world group in Multiverse-Inventories.</p>
      *
-     * <p>This will update an existing group by persisting changes made to it in the groups configuration.
-     * This should be called when any of the facets of a group such as worlds or shares have been modified.</p>
+     * <p>Edits made to a group returned by this manager are pending until this method succeeds.
+     * Call this from the server thread to validate and commit those edits.</p>
      *
      * <p>If the group does not exist it will be added to the groups configuration.</p>
      *
@@ -65,6 +69,7 @@ public sealed interface WorldGroupManager permits AbstractWorldGroupManager {
      * known, the previous object will be overwritten with worldGroup parameter.
      *
      * @param worldGroup the world group to add.
+     * @throws GroupPolicyException if an affected player still has custody or the edit is invalid.
      */
     void updateGroup(WorldGroup worldGroup);
 
@@ -73,6 +78,7 @@ public sealed interface WorldGroupManager permits AbstractWorldGroupManager {
      *
      * @param worldGroup the world group to remove.
      * @return true if group was removed.
+     * @throws GroupPolicyException if an affected player still has custody or the edit is invalid.
      */
     boolean removeGroup(WorldGroup worldGroup);
 

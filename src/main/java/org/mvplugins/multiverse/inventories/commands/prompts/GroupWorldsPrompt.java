@@ -61,14 +61,21 @@ final class GroupWorldsPrompt extends InventoriesPrompt {
                 issuer.sendInfo(MVInvi18n.GROUP_WORLDSEMPTY);
                 return this;
             }
-            group.removeAllWorlds(false);
-            group.addWorlds(worlds, false);
+            var edited = isCreating ? group : worldGroupManager.getGroup(group.getName());
+            if (edited == null) {
+                issuer.sendError(MVInvi18n.ERROR_NOGROUP, replace("{group}").with(group.getName()));
+                return END_OF_CONVERSATION;
+            }
+            edited.removeAllWorlds(false);
+            edited.addWorlds(worlds, false);
             if (!isCreating) {
-                worldGroupManager.updateGroup(group);
+                if (!editGroup(() -> worldGroupManager.updateGroup(edited))) {
+                    return this;
+                }
                 issuer.sendInfo(MVInvi18n.GROUP_UPDATED);
                 issuer.sendInfo(MVInvi18n.INFO_GROUP, replace("{group}").with(group.getName()));
-                issuer.sendInfo(MVInvi18n.INFO_GROUP_INFO, replace("{worlds}").with(group.getConfigWorlds()));
-                issuer.sendInfo(MVInvi18n.INFO_GROUP_INFOSHARES, replace("{shares}").with(group.getShares()));
+                issuer.sendInfo(MVInvi18n.INFO_GROUP_INFO, replace("{worlds}").with(edited.getConfigWorlds()));
+                issuer.sendInfo(MVInvi18n.INFO_GROUP_INFOSHARES, replace("{shares}").with(edited.getShares()));
             }
             return nextPrompt;
         }

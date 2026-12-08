@@ -50,6 +50,11 @@ interface ProfileStorage {
 
     CompletableFuture<GlobalProfile.Snapshot> modifyGlobalProfile(GlobalProfileKey key, Consumer<GlobalProfile> change);
 
+    default CompletableFuture<Void> modifyGlobalProfile(GlobalProfileKey key, Consumer<GlobalProfile> change,
+                                                         List<InventoryProfileChange> inventoryChanges) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("Inventory edits are unavailable"));
+    }
+
     CompletableFuture<Void> deleteGlobalProfile(GlobalProfileKey key);
 
     CompletableFuture<List<String>> listContainers(ContainerType type);

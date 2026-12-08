@@ -272,9 +272,10 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
             return Boolean.TRUE;
         });
         var globals = new LinkedHashMap<UUID, GlobalProfile.Snapshot>();
-        queries.read("SELECT player_uuid, last_known_name, last_world, load_on_login FROM " + schema.globals, row -> {
+        queries.read("SELECT player_uuid, last_known_name, last_world, load_on_login, inventory_reloads FROM " + schema.globals, row -> {
             UUID player = UUID.fromString(row.getString(1));
-            globals.put(player, new GlobalProfile.Snapshot(player, row.getString(2), row.getString(3), row.getBoolean(4)));
+            globals.put(player, new GlobalProfile.Snapshot(player, row.getString(2), row.getString(3), row.getBoolean(4),
+                    row.getString(5)));
             return Boolean.TRUE;
         });
         return new DatabaseState(profiles, globals, readNames(queries));
@@ -418,19 +419,19 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
     }
 
     private Optional<GlobalProfile> readGlobal(MariaDbQueries queries, UUID player, boolean lockForWrite) throws SQLException {
-        return queries.read("SELECT last_known_name, last_world, load_on_login FROM " + schema.globals
+        return queries.read("SELECT last_known_name, last_world, load_on_login, inventory_reloads FROM " + schema.globals
                         + " WHERE player_uuid = ?" + (lockForWrite ? " FOR UPDATE" : ""),
-                row -> new GlobalProfile(player, row.getString(1), row.getString(2), row.getBoolean(3)), player.toString())
+                row -> new GlobalProfile(player, row.getString(1), row.getString(2), row.getBoolean(3), row.getString(4)), player.toString())
                 .stream().findFirst();
     }
 
     private void saveGlobal(MariaDbQueries queries, GlobalProfile.Snapshot snapshot) throws SQLException {
         queries.execute("""
-                INSERT INTO %s (player_uuid, last_known_name, last_world, load_on_login) VALUES (?, ?, ?, ?)
+                INSERT INTO %s (player_uuid, last_known_name, last_world, load_on_login, inventory_reloads) VALUES (?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE last_known_name = VALUES(last_known_name), last_world = VALUES(last_world),
-                    load_on_login = VALUES(load_on_login)
+                    load_on_login = VALUES(load_on_login), inventory_reloads = VALUES(inventory_reloads)
                 """.formatted(schema.globals), snapshot.uuid().toString(), snapshot.lastKnownName(),
-                snapshot.lastWorld(), snapshot.loadOnLogin());
+                snapshot.lastWorld(), snapshot.loadOnLogin(), snapshot.inventoryReloads());
     }
 
     private static List<UUID> players(ProfileScope from, ProfileScope to) {

@@ -42,7 +42,13 @@ final class AsyncFileIO {
     }
 
     synchronized CompletableFuture<Void> queuePublication(File[] files, Runnable publish, Consumer<RuntimeException> onRetry) {
+        return queuePreparedPublication(files, () -> publish, onRetry);
+    }
+
+    synchronized CompletableFuture<Void> queuePreparedPublication(File[] files, Supplier<Runnable> prepare,
+                                                                    Consumer<RuntimeException> onRetry) {
         return enqueue(files, () -> {
+            var publish = prepare.get();
             var completed = new CompletableFuture<Void>();
             publishWithRetry(publish, onRetry, 100, completed);
             return completed;

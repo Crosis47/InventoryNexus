@@ -2,6 +2,7 @@ package org.mvplugins.multiverse.inventories.view;
 
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
+import org.mvplugins.multiverse.inventories.internal.locale.message.Message;
 import org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
@@ -37,6 +38,9 @@ public enum InventoryStatus {
             MVInvi18n.INVENTORY_STOREDINVENTORY,
             "&aDisplaying STORED inventory for {player} in world {world}"),
 
+    MIXED_INVENTORY(MVInvi18n.INVENTORY_MIXEDINVENTORY,
+            "&aDisplaying live and stored shares for {player} in world {world}"),
+
     /**
      * Indicates that no player data was found for the specified world/player.
      *
@@ -68,6 +72,10 @@ public enum InventoryStatus {
     @ApiStatus.AvailableSince("5.2")
     public @NotNull String getFormattedMessage(@NotNull String playerName, @NotNull String worldName) {
         return messageKey.bundle(nonLocalizedMessage, getReplacements(playerName, worldName)).formatted();
+    }
+
+    Message message(String playerName, String worldName) {
+        return Message.of(messageKey, getReplacements(playerName, worldName));
     }
 
     private MessageReplacement[] getReplacements(@NotNull String playerName, @NotNull String worldName) {

@@ -9,6 +9,8 @@ import org.bukkit.persistence.PersistentDataType;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
+import org.mvplugins.multiverse.inventories.handleshare.ProfileOwnership;
+import org.mvplugins.multiverse.inventories.handleshare.SavedInventoryOwners;
 
 import java.util.Arrays;
 import java.util.Comparator;
@@ -19,6 +21,7 @@ import java.util.PriorityQueue;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.logging.Level;
 
 /** Checkpoints active inventories through Minecraft's normal player-data save path. */
@@ -32,17 +35,23 @@ public final class PlayerInventoryCheckpoints {
     private final InventoriesConfig config;
     private final NamespacedKey worldKey;
     private final NamespacedKey modeKey;
+    private final NamespacedKey routesKey;
+    private final ProfileOwnership ownership;
     private final Map<UUID, Checkpoint> online = new HashMap<>();
     private final Map<UUID, CompletableFuture<Void>> quitWrites = new ConcurrentHashMap<>();
+    private final Map<UUID, CompletableFuture<Void>> inventoryEdits = new ConcurrentHashMap<>();
+    private final Map<UUID, DepartingPlayer> quitCustody = new ConcurrentHashMap<>();
     private final PriorityQueue<Checkpoint> scheduled = new PriorityQueue<>(Comparator.comparingLong(checkpoint -> checkpoint.due));
     private long tick;
 
     @Inject
-    PlayerInventoryCheckpoints(MultiverseInventories plugin, InventoriesConfig config) {
+    PlayerInventoryCheckpoints(MultiverseInventories plugin, InventoriesConfig config, ProfileOwnership ownership) {
         this.plugin = plugin;
         this.config = config;
+        this.ownership = ownership;
         worldKey = new NamespacedKey(plugin, "inventory-world");
         modeKey = new NamespacedKey(plugin, "inventory-game-mode");
+        routesKey = new NamespacedKey(plugin, "inventory-owner-routes");
     }
 
     public void start() {
@@ -66,10 +75,17 @@ public final class PlayerInventoryCheckpoints {
 
     /** Records ownership after applying a profile. The native save runs after the event completes. */
     public void profileApplied(Player player, String world, GameMode mode) {
+        var routes = SavedInventoryOwners.capture(ownership.policy(), player, world, mode).encode();
         var data = player.getPersistentDataContainer();
         data.set(worldKey, PersistentDataType.STRING, world);
         data.set(modeKey, PersistentDataType.STRING, mode.name());
+        data.set(routesKey, PersistentDataType.LIST.strings(), routes);
         retainOwner(player, new Owner(world, mode));
+    }
+
+    public Optional<SavedInventoryOwners> savedInventoryOwners(Player player) {
+        return Optional.ofNullable(player.getPersistentDataContainer().get(routesKey, PersistentDataType.LIST.strings()))
+                .map(routes -> SavedInventoryOwners.decode(routes, player));
     }
 
     /** Tracks the live source after a veto without writing destination metadata. */
@@ -105,9 +121,52 @@ public final class PlayerInventoryCheckpoints {
         return quitWrites.get(player);
     }
 
-    public void trackQuit(UUID player, CompletableFuture<Void> write) {
+    public boolean hasQuitCustody(UUID player) {
+        return quitCustody.containsKey(player);
+    }
+
+    public CompletableFuture<Void> pendingInventoryEdit(UUID player) {
+        return inventoryEdits.get(player);
+    }
+
+    public boolean hasInventoryEdit(UUID player) {
+        var pending = pendingInventoryEdit(player);
+        return pending != null && !pending.isDone();
+    }
+
+    public void trackInventoryEdit(UUID player, CompletableFuture<Void> write) {
+        inventoryEdits.put(player, write);
+        write.whenComplete((ignored, failure) -> inventoryEdits.remove(player, write));
+    }
+
+    public boolean saveInventoryEdit(Player player) {
+        var checkpoint = online.get(player.getUniqueId());
+        if (checkpoint == null) {
+            return false;
+        }
+        checkpoint.force = true;
+        return saveAppliedProfile(player);
+    }
+
+    public boolean isActiveSession(Player player) {
+        var checkpoint = online.get(player.getUniqueId());
+        return checkpoint != null && checkpoint.player == player;
+    }
+
+    private void trackQuit(UUID player, CompletableFuture<Void> write) {
         quitWrites.put(player, write);
         write.whenComplete((ignored, failure) -> quitWrites.remove(player, write));
+    }
+
+    public void trackQuit(Player player, CompletableFuture<Void> write) {
+        var departure = new DepartingPlayer(player, activeOwner(player));
+        quitCustody.put(player.getUniqueId(), departure);
+        trackQuit(player.getUniqueId(), write);
+        write.thenRun(() -> quitCustody.remove(player.getUniqueId(), departure));
+    }
+
+    public void checkQuitCustody(BiConsumer<Player, Owner> check) {
+        quitCustody.values().forEach(departure -> check.accept(departure.player(), departure.owner()));
     }
 
     public CompletableFuture<Void> drainQuitSaves() {
@@ -193,6 +252,9 @@ public final class PlayerInventoryCheckpoints {
     }
 
     public record Owner(String world, GameMode mode) {
+    }
+
+    private record DepartingPlayer(Player player, Owner owner) {
     }
 
     private static final class Checkpoint {

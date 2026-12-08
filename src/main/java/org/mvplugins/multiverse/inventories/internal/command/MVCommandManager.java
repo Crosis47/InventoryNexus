@@ -16,6 +16,7 @@ import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.internal.command.flag.CommandFlagsManager;
 import org.mvplugins.multiverse.inventories.internal.locale.PluginLocales;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
+import org.mvplugins.multiverse.inventories.profile.group.GroupPolicyException;
 
 import java.util.Arrays;
 import java.util.List;
@@ -35,6 +36,15 @@ public class MVCommandManager extends PaperCommandManager {
         this.flagsManager = flagsManager;
         this.permissions = permissions;
         this.locales = new PluginLocales(this);
+        setDefaultExceptionHandler((base, command, issuer, args, failure) -> {
+            if (failure instanceof GroupPolicyException rejected) {
+                ((MVCommandIssuer) issuer).sendError(rejected.getMessage());
+                return true;
+            }
+            plugin.getLogger().log(java.util.logging.Level.SEVERE,
+                    "InventoryNexus command failed: " + command.getCommand(), failure);
+            return false;
+        }, false);
         getLocales().loadLanguages();
         getLocales().addFileResClassLoader(plugin);
         getLocales().addBundleClassLoader(plugin.getClass().getClassLoader());

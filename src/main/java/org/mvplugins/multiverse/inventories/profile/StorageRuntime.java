@@ -53,7 +53,7 @@ public final class StorageRuntime implements AutoCloseable {
     }
 
     public static StorageRuntime start(MultiverseInventories plugin, FileConfiguration config) {
-        String backend = config.getString("storage.type", "json").trim().toLowerCase(Locale.ROOT);
+        String backend = configuredBackend(config);
         var historySettings = HistorySettings.read(config);
         var locator = plugin.getServiceLocator();
         var flat = locator.getService(FlatFileProfileStorage.class);
@@ -69,14 +69,8 @@ public final class StorageRuntime implements AutoCloseable {
             locator.bindInstance(ProfileStorage.class, flat);
             return new StorageRuntime(flat, null, null, null);
         }
-        if (!backend.equals("mariadb")) {
-            throw new IllegalArgumentException("Unknown InventoryNexus storage type " + backend);
-        }
         var settings = settings(config);
-        String setup = config.getString("storage.mariadb.setup", "open").trim().toLowerCase(Locale.ROOT);
-        if (!setup.equals("open") && !setup.equals("initialize") && !setup.equals("import-json")) {
-            throw new IllegalArgumentException("storage.mariadb.setup must be open, initialize, or import-json");
-        }
+        String setup = configuredSetup(config);
         var runtime = CompletableFuture.supplyAsync(() -> openMariaDb(plugin, flat, directory, settings, setup, historySettings)).join();
         try {
             locator.bindInstance(ProfileStorage.class, runtime.mariaDb);
@@ -85,6 +79,34 @@ public final class StorageRuntime implements AutoCloseable {
             runtime.close();
             throw error;
         }
+    }
+
+    public static void validateConfiguration(FileConfiguration config) {
+        String backend = configuredBackend(config);
+        var history = HistorySettings.read(config);
+        if (history.enabled() && !backend.equals("mariadb")) {
+            throw new IllegalArgumentException("config.yml history.enabled requires storage.type: mariadb");
+        }
+        configuredSetup(config);
+        if (backend.equals("mariadb")) {
+            settings(config);
+        }
+    }
+
+    private static String configuredBackend(FileConfiguration config) {
+        String backend = config.getString("storage.type", "json").trim().toLowerCase(Locale.ROOT);
+        if (!backend.equals("json") && !backend.equals("mariadb")) {
+            throw new IllegalArgumentException("config.yml storage.type must be json or mariadb");
+        }
+        return backend;
+    }
+
+    private static String configuredSetup(FileConfiguration config) {
+        String setup = config.getString("storage.mariadb.setup", "open").trim().toLowerCase(Locale.ROOT);
+        if (!setup.equals("open") && !setup.equals("initialize") && !setup.equals("import-json")) {
+            throw new IllegalArgumentException("config.yml storage.mariadb.setup must be open, initialize, or import-json");
+        }
+        return setup;
     }
 
     private static StorageRuntime openMariaDb(MultiverseInventories plugin, FlatFileProfileStorage flat, Path directory,
@@ -117,7 +139,8 @@ public final class StorageRuntime implements AutoCloseable {
             UUID installation = activated ? readId(active) : loadOrCreateId(pending);
             driver = MariaDbDriver.load(directory.resolve("lib"));
             thread.setContextClassLoader(driver);
-            database = (initialize ? MariaDbProfileStorage.initialize(settings) : MariaDbProfileStorage.open(settings)).join();
+            database = (initialize || (activated && setup.equals("initialize"))
+                    ? MariaDbProfileStorage.initialize(settings) : MariaDbProfileStorage.open(settings)).join();
             database.acquireWriterLease().join();
             database.verifyInstallation(installation, source).join();
             if (historySettings.enabled()) {

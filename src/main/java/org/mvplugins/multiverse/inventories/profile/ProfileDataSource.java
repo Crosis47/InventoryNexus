@@ -23,6 +23,11 @@ import java.util.function.Consumer;
 @Contract
 public interface ProfileDataSource {
 
+    /** Returns a view whose edits wait for durable storage publication. */
+    default ProfileDataSource forBulkEdit() {
+        return this;
+    }
+
     /**
      * Gets the working profile. An empty working profile is created when there is no persisted record.
      *
@@ -129,6 +134,12 @@ public interface ProfileDataSource {
      */
     CompletableFuture<Void> modifyGlobalProfile(GlobalProfileKey key, Consumer<GlobalProfile> consumer);
 
+    /** Applies a guarded inventory edit and its login metadata as one durable operation. */
+    default CompletableFuture<Void> modifyGlobalProfile(GlobalProfileKey key, Consumer<GlobalProfile> consumer,
+                                                        List<InventoryProfileChange> inventoryChanges) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("Inventory edits are unavailable"));
+    }
+
     /**
      * Persists a player's global profile metadata.
      *
@@ -153,6 +164,10 @@ public interface ProfileDataSource {
      * @return A collection of strings representing the names of the data containers.
      */
     List<String> listContainerDataNames(ContainerType containerType);
+
+    default CompletableFuture<List<String>> listContainerDataNamesAsync(ContainerType containerType) {
+        return CompletableFuture.completedFuture(listContainerDataNames(containerType));
+    }
 
     /**
      * Lists the names of all available player profiles within the given container type and container name.

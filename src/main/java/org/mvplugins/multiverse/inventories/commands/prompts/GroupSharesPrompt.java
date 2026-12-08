@@ -52,17 +52,29 @@ final class GroupSharesPrompt extends InventoriesPrompt {
     @Override
     public Prompt acceptInput(@NotNull final ConversationContext conversationContext, final String input) {
         if ("@".equals(input)) {
-            group.getShares().clear();
-            group.getShares().addAll(this.shares);
-            worldGroupManager.updateGroup(group);
+            var current = worldGroupManager.getGroup(group.getName());
+            if (isCreating && current != null) {
+                issuer.sendError(MVInvi18n.GROUP_EXISTS, replace("{group}").with(group.getName()));
+                return END_OF_CONVERSATION;
+            }
+            if (!isCreating && current == null) {
+                issuer.sendError(MVInvi18n.ERROR_NOGROUP, replace("{group}").with(group.getName()));
+                return END_OF_CONVERSATION;
+            }
+            var edited = isCreating ? group : current;
+            edited.getShares().clear();
+            edited.getShares().addAll(this.shares);
+            if (!editGroup(() -> worldGroupManager.updateGroup(edited))) {
+                return this;
+            }
             if (isCreating) {
                 issuer.sendInfo(MVInvi18n.GROUP_CREATIONCOMPLETE, replace("{group}").with(group.getName()));
             } else {
                 issuer.sendInfo(MVInvi18n.GROUP_UPDATED);
             }
             issuer.sendInfo(MVInvi18n.INFO_GROUP, replace("{group}").with(group.getName()));
-            issuer.sendInfo(MVInvi18n.INFO_GROUP_INFO, replace("{worlds}").with(group.getConfigWorlds()));
-            issuer.sendInfo(MVInvi18n.INFO_GROUP_INFOSHARES, replace("{shares}").with(group.getShares()));
+            issuer.sendInfo(MVInvi18n.INFO_GROUP_INFO, replace("{worlds}").with(edited.getConfigWorlds()));
+            issuer.sendInfo(MVInvi18n.INFO_GROUP_INFOSHARES, replace("{shares}").with(edited.getShares()));
             worldGroupManager.checkForConflicts().sendConflictIssue(issuer);
             return nextPrompt;
         }

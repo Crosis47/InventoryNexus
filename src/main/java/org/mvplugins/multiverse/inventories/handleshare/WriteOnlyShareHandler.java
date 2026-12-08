@@ -10,11 +10,8 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
 import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints;
 import org.mvplugins.multiverse.inventories.profile.data.ProfileDataSnapshot;
-import org.mvplugins.multiverse.inventories.profile.group.WorldGroup;
 import org.mvplugins.multiverse.inventories.share.Sharables;
-import org.mvplugins.multiverse.inventories.share.Shares;
 
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 public final class WriteOnlyShareHandler extends ShareHandler {
@@ -55,13 +52,16 @@ public final class WriteOnlyShareHandler extends ShareHandler {
         }
         var key = GlobalProfileKey.of(player);
         boolean loadOnLogin = inventoriesConfig.getApplyPlayerdataOnJoin();
-        return handleSharingWithOutcome().thenCompose(outcome -> outcome == ShareTransitionOutcome.APPLIED
-                ? profileDataStore.modifyGlobalProfile(key, profile -> {
+        return handleSharingWithOutcome().thenCompose(outcome -> switch (outcome) {
+            case APPLIED -> profileDataStore.modifyGlobalProfile(key, profile -> {
                     profile.setLastWorld(worldName);
                     if (loadOnLogin) {
                         profile.setLoadOnLogin(true);
                     }
-                }) : CompletableFuture.completedFuture(null));
+                });
+            case UNCHANGED -> CompletableFuture.completedFuture(null);
+            case VETOED -> CompletableFuture.failedFuture(new IllegalStateException("Outgoing profile save was cancelled"));
+        });
     }
 
     @Override
@@ -75,28 +75,7 @@ public final class WriteOnlyShareHandler extends ShareHandler {
 
     @Override
     protected void prepareProfiles() {
-        List<WorldGroup>  worldGroups = worldGroupManager.getGroupsForWorld(worldName);
-
-        Shares applicable = worldGroups.isEmpty() && !inventoriesConfig.getUseOptionalsForUngroupedWorlds()
-                ? Sharables.standardOf() : Sharables.enabledOf();
-        Shares unhandledShares = Sharables.fromShares(applicable);
-        for (WorldGroup worldGroup : worldGroups) {
-            affectedProfiles.addWriteProfile(
-                    worldGroup.getGroupProfileContainer().getProfileKey(profileType, player),
-                    worldGroup.getApplicableShares()
-            );
-            unhandledShares.removeAll(worldGroup.getApplicableShares());
-            unhandledShares.removeAll(worldGroup.getDisabledShares());
-        }
-        Shares sharesToWrite = inventoriesConfig.getAlwaysWriteWorldProfile()
-                ? applicable
-                : unhandledShares;
-        if (!sharesToWrite.isEmpty()) {
-            affectedProfiles.addWriteProfile(
-                    worldProfileContainerStore.getContainer(worldName).getProfileKey(profileType, player),
-                    sharesToWrite
-            );
-        }
+        affectedProfiles.addResolvedProfiles(ownership.policy().profiles(player, worldName, profileType, true), false);
     }
 
     @Override

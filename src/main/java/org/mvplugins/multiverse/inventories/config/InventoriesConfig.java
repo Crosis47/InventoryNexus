@@ -12,8 +12,14 @@ import jakarta.inject.Inject;
 import io.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.share.Sharable;
+import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.share.Shares;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.mvplugins.multiverse.inventories.handleshare.ProfileOwnership;
+import org.mvplugins.multiverse.inventories.internal.config.node.ValueNode;
+import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
+import org.mvplugins.multiverse.inventories.profile.StorageRuntime;
+import org.bukkit.Bukkit;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -30,9 +36,12 @@ public final class InventoriesConfig {
     private final InventoriesConfigNodes configNodes;
     private final CommentedConfigurationHandle configHandle;
     private final StringPropertyHandle stringPropertyHandle;
+    private final MultiverseInventories plugin;
+    private CommentedConfigurationHandle reloadCandidate;
 
     @Inject
     InventoriesConfig(MultiverseInventories inventories) throws IOException {
+        this.plugin = inventories;
         this.configNodes = new InventoriesConfigNodes();
         var configPath = Path.of(inventories.getDataFolder().getPath(), CONFIG_FILENAME);
         this.configHandle = CommentedConfigurationHandle.builder(configPath, this.configNodes.getNodes())
@@ -50,14 +59,95 @@ public final class InventoriesConfig {
                         .build())
                 .build();
         this.stringPropertyHandle = new StringPropertyHandle(this.configHandle);
+        this.configHandle.beforeSet(this::checkOwnerSetting);
     }
 
     public Try<Void> load() {
-        return this.configHandle.load();
+        return Try.run(() -> {
+            var candidate = readCandidate();
+            plugin.getServiceLocator().getService(WorldGroupManager.class).validateSettings(ownerSettings(candidate));
+            publish(candidate);
+        });
     }
 
     public Try<Void> loadForStartup() {
-        return this.configHandle.loadStrict();
+        return configHandle.isLoaded() ? load() : Try.run(() -> publish(readCandidate()));
+    }
+
+    private CommentedConfigurationHandle readCandidate() throws Exception {
+        var handle = configHandle.readCandidate();
+        var settings = ownerSettings(handle);
+        validateShareRules("config.yml share-handling.gamemode-shares", settings.modeShares());
+        StorageRuntime.validateConfiguration(handle.getConfig());
+        return handle;
+    }
+
+    private void publish(CommentedConfigurationHandle candidate) {
+        configHandle.publish(candidate);
+        Sharables.recalculateEnabledShares();
+    }
+
+    public void reloadWithGroups() throws Exception {
+        if (!Bukkit.isPrimaryThread()) {
+            throw new IllegalStateException("Configuration reload must run on the server thread.");
+        }
+        reloadCandidate = readCandidate();
+        try {
+            plugin.getServiceLocator().getService(WorldGroupManager.class).load().get();
+            publish(reloadCandidate);
+        } finally {
+            reloadCandidate = null;
+        }
+    }
+
+    public FileConfiguration groupLoadConfig() {
+        return reloadCandidate == null ? getConfig() : reloadCandidate.getConfig();
+    }
+
+    public ProfileOwnership.Settings groupLoadSettings() {
+        return ownerSettings(reloadCandidate == null ? configHandle : reloadCandidate);
+    }
+
+    public ProfileOwnership.Settings ownerSettings() {
+        return ownerSettings(configHandle);
+    }
+
+    private ProfileOwnership.Settings ownerSettings(CommentedConfigurationHandle handle) {
+        return new ProfileOwnership.Settings(handle.get(configNodes.enableGamemodeShareHandling),
+                List.copyOf(handle.get(configNodes.gamemodeShares)), handle.get(configNodes.defaultUngroupedWorlds),
+                handle.get(configNodes.useOptionalsForUngroupedWorlds), Sharables.fromShares(handle.get(configNodes.activeOptionalShares)),
+                handle.get(configNodes.alwaysWriteWorldProfile));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void checkOwnerSetting(ValueNode<?> node, Object value) {
+        var old = ownerSettings();
+        var candidate = new ProfileOwnership.Settings(node == configNodes.enableGamemodeShareHandling ? (boolean) value : old.separateModes(),
+                node == configNodes.gamemodeShares ? List.copyOf((List<String>) value) : old.modeShares(),
+                node == configNodes.defaultUngroupedWorlds ? (boolean) value : old.defaultUngrouped(),
+                node == configNodes.useOptionalsForUngroupedWorlds ? (boolean) value : old.ungroupedOptionals(),
+                node == configNodes.activeOptionalShares ? (Shares) value : old.optionalShares(),
+                node == configNodes.alwaysWriteWorldProfile ? (boolean) value : old.mirrorWorld());
+        if (!old.equals(candidate)) {
+            validateShareRules("config.yml " + configNodes.gamemodeShares.getPath(), candidate.modeShares());
+            plugin.getServiceLocator().getService(WorldGroupManager.class).validateSettings(candidate);
+        }
+    }
+
+    public static void validateShareRules(String field, List<?> rules) {
+        for (int index = 0; index < rules.size(); index++) {
+            if (!(rules.get(index) instanceof String rule) || !isShareRule(rule)) {
+                throw new IllegalArgumentException(field + "[" + index + "] has an invalid share name: " + rules.get(index));
+            }
+        }
+    }
+
+    private static boolean isShareRule(String rule) {
+        String name = rule.strip().toLowerCase(java.util.Locale.ROOT);
+        if (name.startsWith("-")) {
+            name = name.substring(1);
+        }
+        return name.equals("all") || name.equals("*") || name.equals("everything") || Sharables.lookup(name) != null;
     }
 
     public FileConfiguration getConfig() {
@@ -161,7 +251,7 @@ public final class InventoriesConfig {
      *         contained in this list.
      */
     public Shares getActiveOptionalShares() {
-        return this.configHandle.get(configNodes.activeOptionalShares);
+        return Sharables.fromShares(this.configHandle.get(configNodes.activeOptionalShares));
     }
 
     /**
@@ -171,7 +261,7 @@ public final class InventoriesConfig {
      * @return True if successful.
      */
     public Try<Void> setActiveOptionalShares(Shares shares) {
-        return this.configHandle.set(configNodes.activeOptionalShares, shares);
+        return this.configHandle.set(configNodes.activeOptionalShares, Sharables.fromShares(shares));
     }
 
     @Deprecated(since = "5.3", forRemoval = true)

@@ -22,10 +22,9 @@ import org.bukkit.World;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -38,7 +37,7 @@ import static org.mvplugins.multiverse.inventories.internal.locale.message.Messa
 abstract sealed class AbstractWorldGroupManager implements WorldGroupManager permits YamlWorldGroupManager {
 
     static final String DEFAULT_GROUP_NAME = "default";
-    protected final Map<String, WorldGroup> groupNamesMap = new LinkedHashMap<>();
+    protected volatile Map<String, WorldGroup> groupNamesMap = Map.of();
     protected final MultiverseInventories plugin;
     protected final Provider<MVCommandManager> commandManager;
     protected final InventoriesConfig inventoriesConfig;
@@ -62,7 +61,8 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
      */
     @Override
     public WorldGroup getGroup(String groupName) {
-        return groupNamesMap.get(groupName.toLowerCase());
+        var group = groupNamesMap.get(groupName.toLowerCase(Locale.ROOT));
+        return group == null ? null : group.copy();
     }
 
     /**
@@ -70,7 +70,7 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
      */
     @Override
     public List<WorldGroup> getGroups() {
-        return List.copyOf(getGroupNames().values());
+        return groupNamesMap.values().stream().map(WorldGroup::copy).toList();
     }
 
     /**
@@ -78,17 +78,21 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
      */
     @Override
     public List<WorldGroup> getGroupsForWorld(String worldName) {
-        worldName = worldName.toLowerCase();
+        return groupsForWorld(groupNamesMap, worldName, inventoriesConfig.getDefaultUngroupedWorlds())
+                .stream().map(WorldGroup::copy).toList();
+    }
+
+    protected List<WorldGroup> groupsForWorld(Map<String, WorldGroup> groups, String worldName, boolean defaultUngrouped) {
         List<WorldGroup> worldGroups = new ArrayList<>();
-        for (WorldGroup worldGroup : getGroupNames().values()) {
+        for (WorldGroup worldGroup : groups.values()) {
             if (worldGroup.containsWorld(worldName)) {
                 worldGroups.add(worldGroup);
             }
         }
-        if (worldGroups.isEmpty() && inventoriesConfig.getDefaultUngroupedWorlds() &&
-                Bukkit.getWorld(worldName) != null) {
-            Logging.finer("Returning default group for world: " + worldName);
-            worldGroups.add(getDefaultGroup());
+        if (worldGroups.isEmpty() && defaultUngrouped &&
+                Bukkit.getWorld(worldName.toLowerCase(Locale.ROOT)) != null) {
+            var group = groups.get(DEFAULT_GROUP_NAME);
+            worldGroups.add(group == null ? defaultFallback() : group);
         }
         return worldGroups;
     }
@@ -111,21 +115,6 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
         return groupNamesMap;
     }
 
-    @Override
-    public void updateGroup(final WorldGroup worldGroup) {
-        getGroupNames().put(worldGroup.getName().toLowerCase(), worldGroup);
-        worldGroup.recalculateApplicableWorlds();
-        worldGroup.recalculateApplicableShares();
-    }
-
-    /**
-     * {@inheritDoc}
-     */
-    @Override
-    public boolean removeGroup(final WorldGroup worldGroup) {
-        return getGroupNames().remove(worldGroup.getName().toLowerCase()) != null;
-    }
-
     /**
      * {@inheritDoc}
      */
@@ -145,21 +134,25 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
         if (getGroup(DEFAULT_GROUP_NAME) != null) {
             return;
         }
-        World defaultWorld = Bukkit.getWorlds().getFirst();
-        World defaultNether = Bukkit.getWorld(defaultWorld.getName() + "_nether");
-        World defaultEnd = Bukkit.getWorld(defaultWorld.getName() + "_the_end");
-        WorldGroup worldGroup = new WorldGroup(this, profileContainerStoreProvider, inventoriesConfig, DEFAULT_GROUP_NAME);
-        worldGroup.getShares().mergeShares(Sharables.allOf());
-        worldGroup.addWorld(defaultWorld);
-        if (defaultNether != null) {
-            worldGroup.addWorld(defaultNether);
-        }
-        if (defaultEnd != null) {
-            worldGroup.addWorld(defaultEnd);
-        }
+        WorldGroup worldGroup = initialDefaultGroup();
         updateGroup(worldGroup);
         Logging.info("Created a default group for you containing all of your default worlds: "
                 + String.join(", ", worldGroup.getConfigWorlds()));
+    }
+
+    protected WorldGroup initialDefaultGroup() {
+        World defaultWorld = Bukkit.getWorlds().getFirst();
+        World defaultNether = Bukkit.getWorld(defaultWorld.getName() + "_nether");
+        World defaultEnd = Bukkit.getWorld(defaultWorld.getName() + "_the_end");
+        WorldGroup worldGroup = defaultFallback();
+        worldGroup.addWorld(defaultWorld.getName(), false);
+        if (defaultNether != null) {
+            worldGroup.addWorld(defaultNether.getName(), false);
+        }
+        if (defaultEnd != null) {
+            worldGroup.addWorld(defaultEnd.getName(), false);
+        }
+        return worldGroup;
     }
 
     /**
@@ -167,12 +160,14 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
      */
     @Override
     public WorldGroup getDefaultGroup() {
-        WorldGroup group = getGroupNames().get(DEFAULT_GROUP_NAME);
-        if (group == null) {
-            group = newEmptyGroup(DEFAULT_GROUP_NAME);
-            group.getShares().setSharing(Sharables.allOf(), true);
-            updateGroup(group);
-        }
+        WorldGroup group = getGroup(DEFAULT_GROUP_NAME);
+        return group == null ? defaultFallback() : group;
+    }
+
+    private WorldGroup defaultFallback() {
+        var group = new WorldGroup(this, profileContainerStoreProvider, inventoriesConfig, DEFAULT_GROUP_NAME);
+        group.getShares().mergeShares(Sharables.allOf());
+        group.recalculateApplicableShares();
         return group;
     }
 
@@ -185,7 +180,7 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
         Set<Tuple2<WorldGroup, WorldGroup>> checkedPairs = new HashSet<>();
         for (WorldGroup checkingGroup : getGroupNames().values()) {
             for (String worldName : checkingGroup.getApplicableWorlds()) {
-                for (WorldGroup worldGroup : getGroupsForWorld(worldName)) {
+                for (WorldGroup worldGroup : groupsForWorld(groupNamesMap, worldName, inventoriesConfig.getDefaultUngroupedWorlds())) {
                     checkConflict(checkingGroup, worldGroup, checkedPairs, conflicts);
                 }
             }
@@ -197,7 +192,7 @@ abstract sealed class AbstractWorldGroupManager implements WorldGroupManager per
                                WorldGroup worldGroup,
                                Set<Tuple2<WorldGroup, WorldGroup>> checkedPairs,
                                List<GroupingConflict> conflicts) {
-        if (checkingGroup.equals(worldGroup)) {
+        if (checkingGroup.getName().equals(worldGroup.getName())) {
             // Don't check against itself.
             return;
         }

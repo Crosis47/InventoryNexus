@@ -29,10 +29,15 @@ final class GroupModifyPrompt extends InventoriesPrompt {
 
     @Override
     public Prompt acceptInput(@NotNull final ConversationContext conversationContext, final String input) {
+        var current = worldGroupManager.getGroup(group.getName());
+        if (current == null) {
+            issuer.sendError(MVInvi18n.ERROR_NOGROUP, replace("{group}").with(group.getName()));
+            return END_OF_CONVERSATION;
+        }
         if ("worlds".equalsIgnoreCase(input)) {
-            return new GroupWorldsPrompt(plugin, issuer, group, this, false);
+            return new GroupWorldsPrompt(plugin, issuer, current, this, false);
         } else if (input.equalsIgnoreCase("shares")) {
-            return new GroupSharesPrompt(plugin, issuer, group, this, false);
+            return new GroupSharesPrompt(plugin, issuer, current, this, false);
         } else {
             issuer.sendError(MVInvi18n.GROUP_INVALIDOPTION);
             return this;

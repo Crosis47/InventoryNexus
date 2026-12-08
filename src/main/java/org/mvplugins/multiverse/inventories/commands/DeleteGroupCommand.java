@@ -15,6 +15,7 @@ import co.aikar.commands.annotation.Syntax;
 import jakarta.inject.Inject;
 import org.jetbrains.annotations.NotNull;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroup;
+import org.mvplugins.multiverse.inventories.profile.group.GroupPolicyException;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
@@ -54,7 +55,12 @@ final class DeleteGroupCommand extends InventoriesCommand {
     }
 
     private void doDeleteGroup(MVCommandIssuer issuer, WorldGroup group) {
-        worldGroupManager.removeGroup(group);
-        issuer.sendInfo(MVInvi18n.DELETEGROUP_SUCCESS, replace("{group}").with(group.getName()));
+        try {
+            if (worldGroupManager.removeGroup(group)) {
+                issuer.sendInfo(MVInvi18n.DELETEGROUP_SUCCESS, replace("{group}").with(group.getName()));
+            }
+        } catch (GroupPolicyException rejected) {
+            issuer.sendError(rejected.getMessage());
+        }
     }
 }

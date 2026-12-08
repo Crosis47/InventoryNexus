@@ -14,6 +14,7 @@ import org.mvplugins.multiverse.inventories.history.InventoryHistory;
 import org.mvplugins.multiverse.inventories.handleshare.GameModeShareHandler;
 import org.mvplugins.multiverse.inventories.handleshare.ProfileOwnership;
 import org.mvplugins.multiverse.inventories.handleshare.ReadOnlyShareHandler;
+import org.mvplugins.multiverse.inventories.handleshare.SavedInventoryOwners;
 import org.mvplugins.multiverse.inventories.handleshare.ShareTransitionOutcome;
 import org.mvplugins.multiverse.inventories.handleshare.SingleShareWriter;
 import org.mvplugins.multiverse.inventories.handleshare.WorldChangeShareHandler;
@@ -126,6 +127,11 @@ final class ShareHandleListener implements MVInvListener {
             if (pendingQuit != null) {
                 FutureNow.get(pendingQuit);
             }
+            var pendingEdit = checkpoints.pendingInventoryEdit(event.getUniqueId());
+            if (pendingEdit != null) {
+                // A refused edit leaves the original profiles authoritative.
+                FutureNow.get(pendingEdit.handle((ignored, failure) -> null));
+            }
             inventories.getStorageRuntime().checkLogin(event.getUniqueId());
             verifyCorrectPlayerName(event.getUniqueId(), event.getName());
         } catch (RuntimeException failure) {
@@ -162,6 +168,11 @@ final class ShareHandleListener implements MVInvListener {
             if (pendingQuit != null) {
                 FutureNow.before(pendingQuit, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(25));
             }
+            var pendingEdit = checkpoints.pendingInventoryEdit(player.getUniqueId());
+            if (pendingEdit != null) {
+                FutureNow.before(pendingEdit.handle((ignored, failure) -> null),
+                        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(25));
+            }
             // The name can change between pre-login and join.
             verifyCorrectPlayerName(player.getUniqueId(), player.getName());
             GlobalProfile globalProfile = FutureNow.get(profileDataSource.getGlobalProfile(GlobalProfileKey.of(player)));
@@ -170,20 +181,46 @@ final class ShareHandleListener implements MVInvListener {
                     Strings.isNullOrEmpty(globalProfile.getLastWorld()) ? world : globalProfile.getLastWorld(),
                     player.getGameMode()));
             boolean pendingLoad = globalProfile.shouldLoadOnLogin();
+            var carried = checkpoints.savedInventoryOwners(player);
+            var edited = ShareTransitionOutcome.UNCHANGED;
+            var pendingInventory = globalProfile.inventoryReloadSlots();
+            if (!pendingInventory.isEmpty()) {
+                var routes = carried.orElseGet(() ->
+                        SavedInventoryOwners.capture(ownership.policy(), player, source.world(), source.mode()));
+                edited = ReadOnlyShareHandler.reloadEditedInventory(inventories, player, routes, pendingInventory);
+                if (edited == ShareTransitionOutcome.VETOED) {
+                    throw new IllegalStateException("An edited inventory reload was cancelled for " + player.getName());
+                }
+            }
+            boolean policyChanged = carried.filter(saved -> !saved.reads().equals(
+                    SavedInventoryOwners.capture(ownership.policy(), player, source.world(), source.mode()).reads())).isPresent();
             var outcome = pendingLoad
                     ? new ReadOnlyShareHandler(inventories, player).handleSharingWithOutcome().join()
+                    : policyChanged ? ReadOnlyShareHandler.restoreAfterPolicyChange(inventories, player, carried.orElseThrow())
                     : reconcileSavedOwner(player, source);
+            if (policyChanged && outcome == ShareTransitionOutcome.VETOED) {
+                throw new IllegalStateException("An inventory policy handoff was cancelled for " + player.getName());
+            }
             if (outcome == ShareTransitionOutcome.VETOED || (pendingLoad && outcome == ShareTransitionOutcome.UNCHANGED)) {
                 currentProfiles.put(player.getUniqueId(), new WorldAndMode(source.world(), source.mode()));
                 checkpoints.retainOwner(player, source);
+                if (edited == ShareTransitionOutcome.APPLIED && checkpoints.saveInventoryEdit(player)) {
+                    globalProfile.clearInventoryReloads();
+                    reportWrite(profileDataSource.updateGlobalProfile(globalProfile), player.getName());
+                }
             } else {
                 recordOwner(player, world, player.getGameMode());
                 // The pending load remains replayable if native player data was not saved.
-                boolean clearPendingLoad = pendingLoad && checkpoints.saveAppliedProfile(player);
+                boolean saved = (policyChanged || pendingLoad || edited == ShareTransitionOutcome.APPLIED)
+                        && checkpoints.saveAppliedProfile(player);
+                boolean clearPendingLoad = pendingLoad && saved;
                 globalProfile.setLastKnownName(player.getName());
                 globalProfile.setLastWorld(world);
                 if (clearPendingLoad) {
                     globalProfile.setLoadOnLogin(false);
+                }
+                if (edited == ShareTransitionOutcome.UNCHANGED || saved) {
+                    globalProfile.clearInventoryReloads();
                 }
                 reportWrite(profileDataSource.updateGlobalProfile(globalProfile), player.getName());
             }
@@ -247,10 +284,12 @@ final class ShareHandleListener implements MVInvListener {
 
         try {
             var write = WriteOnlyShareHandler.saveActiveProfile(inventories, player);
-            checkpoints.trackQuit(player.getUniqueId(), write);
+            checkpoints.trackQuit(player, write);
             reportWrite(write, player.getName());
         } catch (RuntimeException failure) {
-            reportWrite(CompletableFuture.failedFuture(failure), player.getName());
+            var write = CompletableFuture.<Void>failedFuture(failure);
+            checkpoints.trackQuit(player, write);
+            reportWrite(write, player.getName());
         } finally {
             checkpoints.forget(player);
         }

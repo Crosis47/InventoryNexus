@@ -9,6 +9,10 @@ import org.mvplugins.multiverse.inventories.internal.config.node.Node;
 import org.mvplugins.multiverse.inventories.internal.config.node.NodeGroup;
 import org.mvplugins.multiverse.inventories.internal.config.node.ValueNode;
 
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -16,7 +20,14 @@ import java.util.UUID;
  */
 public final class GlobalProfile {
 
-    record Snapshot(UUID uuid, String lastKnownName, String lastWorld, boolean loadOnLogin) {
+    record Snapshot(UUID uuid, String lastKnownName, String lastWorld, boolean loadOnLogin, String inventoryReloads) {
+        Snapshot(UUID uuid, String lastKnownName, String lastWorld, boolean loadOnLogin) {
+            this(uuid, lastKnownName, lastWorld, loadOnLogin, "");
+        }
+
+        GlobalProfile toProfile() {
+            return new GlobalProfile(uuid, lastKnownName, lastWorld, loadOnLogin, inventoryReloads);
+        }
     }
 
     private static final Nodes NODES = new Nodes();
@@ -26,17 +37,23 @@ public final class GlobalProfile {
     private final StringPropertyHandle stringPropertyHandle;
 
     GlobalProfile(UUID uuid, String lastKnownName, String lastWorld, boolean loadOnLogin) {
+        this(uuid, lastKnownName, lastWorld, loadOnLogin, "");
+    }
+
+    GlobalProfile(UUID uuid, String lastKnownName, String lastWorld, boolean loadOnLogin, String inventoryReloads) {
         this.uuid = uuid;
         this.handle = new MemoryHandle();
         this.stringPropertyHandle = new StringPropertyHandle(handle);
         setLastKnownName(lastKnownName);
         setLastWorld(lastWorld);
         setLoadOnLogin(loadOnLogin);
+        handle.set(NODES.inventoryReloads, inventoryReloads).get();
     }
 
     Snapshot snapshot() {
         synchronized (handle) {
-            return new Snapshot(uuid, getLastKnownName(), getLastWorld(), shouldLoadOnLogin());
+            return new Snapshot(uuid, getLastKnownName(), getLastWorld(), shouldLoadOnLogin(),
+                    handle.get(NODES.inventoryReloads));
         }
     }
 
@@ -110,6 +127,40 @@ public final class GlobalProfile {
         return handle.set(NODES.loadOnLogin, loadOnLogin);
     }
 
+    public Set<String> inventoryReloads() {
+        return Set.copyOf(inventoryReloadSlots().keySet());
+    }
+
+    public Map<String, Map<Integer, String>> inventoryReloadSlots() {
+        var reloads = new TreeMap<String, Map<Integer, String>>();
+        String stored = handle.get(NODES.inventoryReloads);
+        if (!stored.isEmpty()) {
+            for (String entry : stored.split(",")) {
+                String[] fields = entry.split("~", 3);
+                reloads.computeIfAbsent(fields[0], ignored -> new TreeMap<>())
+                        .put(Integer.parseInt(fields[1]), fields[2]);
+            }
+        }
+        return reloads;
+    }
+
+    public void addInventoryReloads(List<InventoryProfileChange> changes) {
+        var reloads = inventoryReloadSlots();
+        for (var change : changes) {
+            var token = InventoryProfileChange.reloadToken(change.owner(), change.share());
+            var slots = reloads.computeIfAbsent(token, ignored -> new TreeMap<>());
+            // Multiple offline edits retain the expected value from the first edit of a slot.
+            change.expectedSlots().forEach(slots::putIfAbsent);
+        }
+        var entries = new java.util.ArrayList<String>();
+        reloads.forEach((token, slots) -> slots.forEach((slot, expected) -> entries.add(token + "~" + slot + "~" + expected)));
+        handle.set(NODES.inventoryReloads, String.join(",", entries)).get();
+    }
+
+    public void clearInventoryReloads() {
+        handle.set(NODES.inventoryReloads, "").get();
+    }
+
     @Override
     public String toString() {
         return "GlobalProfile{" +
@@ -161,5 +212,8 @@ public final class GlobalProfile {
                 .defaultValue(false)
                 .name("load-on-login")
                 .build());
+
+        private final ConfigNode<String> inventoryReloads = ConfigNode.builder("playerData.inventoryReloads", String.class)
+                .defaultValue("").build();
     }
 }

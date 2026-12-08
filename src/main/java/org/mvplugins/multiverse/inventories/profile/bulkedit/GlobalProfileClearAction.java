@@ -1,10 +1,11 @@
 package org.mvplugins.multiverse.inventories.profile.bulkedit;
 
-import org.bukkit.entity.Player;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
-import org.mvplugins.multiverse.inventories.handleshare.ReadOnlyShareHandler;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
+import org.mvplugins.multiverse.inventories.share.Sharable;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
@@ -24,7 +25,7 @@ final class GlobalProfileClearAction extends BulkEditAction<GlobalProfileKey> {
 
     @Override
     protected List<GlobalProfileKey> aggregateKeys() {
-        return List.of(globalProfileKeys);
+        return Arrays.stream(globalProfileKeys).distinct().toList();
     }
 
     @Override
@@ -33,12 +34,12 @@ final class GlobalProfileClearAction extends BulkEditAction<GlobalProfileKey> {
     }
 
     @Override
-    protected boolean isOnlinePlayerAffected(GlobalProfileKey key, Player player) {
-        return super.isOnlinePlayerAffected(key, player) && clearPlayerProfile;
+    protected boolean canAffectLiveState() {
+        return clearPlayerProfile;
     }
 
     @Override
-    protected void updateOnlinePlayerNow(Player player) {
-        new ReadOnlyShareHandler(inventories, player).handleSharing();
+    protected boolean affects(GlobalProfileKey key, ProfileKey owner, Sharable<?> share) {
+        return key.equals(owner.scope().player());
     }
 }

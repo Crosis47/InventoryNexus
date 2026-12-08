@@ -1,16 +1,21 @@
 package org.mvplugins.multiverse.inventories.internal.config.handle;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
 import java.util.logging.Logger;
 
 import io.github.townyadvanced.commentedconfiguration.CommentedConfiguration;
 import io.vavr.control.Try;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
-
 import org.mvplugins.multiverse.inventories.internal.config.migration.ConfigMigrator;
 import org.mvplugins.multiverse.inventories.internal.config.node.CommentedNode;
+import org.mvplugins.multiverse.inventories.internal.config.node.ListValueNode;
 import org.mvplugins.multiverse.inventories.internal.config.node.NodeGroup;
 import org.mvplugins.multiverse.inventories.internal.config.node.ValueNode;
 
@@ -48,6 +53,63 @@ public class CommentedConfigurationHandle extends FileConfigurationHandle<Commen
             throw new IOException("Failed to load commented config file " + configPath
                     + ". See console for details.");
         }
+    }
+
+    /** Reads and migrates an isolated document, without invoking live node callbacks. */
+    public CommentedConfigurationHandle readCandidate() throws Exception {
+        var candidate = new CommentedConfigurationHandle(configPath, logger, nodes, migrator);
+        candidate.config = new CommentedConfiguration(configPath, logger);
+        if (!Files.notExists(configPath)) {
+            try {
+                candidate.config.loadFromString(StrictYaml.read(configPath));
+            } catch (InvalidConfigurationException invalid) {
+                throw new IllegalArgumentException(configFile.getName() + " has invalid YAML: " + invalid.getMessage(), invalid);
+            }
+        }
+        candidate.migrateConfig();
+        for (var node : nodes) {
+            if (node instanceof ValueNode<?> valueNode) {
+                candidate.readStrict(valueNode);
+            }
+        }
+        return candidate;
+    }
+
+    private <T> void readStrict(ValueNode<T> node) {
+        String path = node.getPath();
+        for (int dot = path.indexOf('.'); dot >= 0; dot = path.indexOf('.', dot + 1)) {
+            String parent = path.substring(0, dot);
+            if (config.contains(parent) && !(config.get(parent) instanceof ConfigurationSection)) {
+                throw new IllegalArgumentException("config.yml " + parent + " must be a mapping");
+            }
+        }
+        try {
+            Object raw = config.get(path);
+            T value;
+            if (raw == null) {
+                value = node.getDefaultValue();
+            } else {
+                if (node instanceof ListValueNode<?> listNode && (!(raw instanceof List<?> list)
+                        || list.stream().anyMatch(item -> !listNode.getItemType().isInstance(item)))) {
+                    throw new IllegalArgumentException("expected a list of " + listNode.getItemType().getSimpleName() + " values");
+                }
+                if (node.getType() == String.class && !(raw instanceof String)) {
+                    throw new IllegalArgumentException("expected a string");
+                }
+                value = node.getSerializer() == null ? node.getType().cast(raw)
+                        : node.getSerializer().deserialize(raw, node.getType());
+                node.validate(value).get();
+            }
+            nodeValueMap.put(node, value);
+            serializeNodeToConfig(node);
+        } catch (RuntimeException invalid) {
+            throw new IllegalArgumentException("config.yml " + path + " is invalid: " + invalid.getMessage(), invalid);
+        }
+    }
+
+    public void publish(CommentedConfigurationHandle candidate) {
+        config = candidate.config;
+        nodeValueMap = new HashMap<>(candidate.nodeValueMap);
     }
 
     /**

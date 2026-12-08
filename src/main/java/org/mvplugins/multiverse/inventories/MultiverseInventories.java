@@ -30,9 +30,9 @@ import org.mvplugins.multiverse.inventories.internal.world.location.UnloadedWorl
 import org.mvplugins.multiverse.inventories.listeners.MVInvListener;
 import org.mvplugins.multiverse.inventories.profile.PlayerNamesMapper;
 import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints;
-import org.mvplugins.multiverse.inventories.profile.ProfileCacheManager;
 import org.mvplugins.multiverse.inventories.profile.StorageRuntime;
-import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStoreProvider;
+import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditRunner;
+import org.mvplugins.multiverse.inventories.profile.group.GroupPolicyException;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.share.Sharables;
@@ -60,6 +60,7 @@ public class MultiverseInventories extends JavaPlugin {
     private boolean ownUnloadedLocationAlias;
     private boolean ownRespawnLocationAlias;
     private StorageRuntime storage;
+    private BulkEditRunner bulkEdits;
     private String multiverseStatus = "Unavailable";
     private String placeholderStatus = "Unavailable";
     private String luckPermsStatus = "Unavailable";
@@ -94,9 +95,13 @@ public class MultiverseInventories extends JavaPlugin {
             var config = getService(InventoriesConfig.class);
             config.loadForStartup().get();
             protectProfiles |= StorageRuntime.requiresConfiguredProtection(config.getConfig());
-            config.save().get();
+            getService(WorldGroupManager.class).load().get();
             storage = StorageRuntime.start(this, config.getConfig());
-            loadGroups();
+            bulkEdits = new BulkEditRunner(this);
+            if (config.getFirstRun() && !getServer().getWorlds().isEmpty()) {
+                config.setFirstRun(false).get();
+            }
+            config.save().get();
 
             commandManager = getService(MVCommandManager.class);
             getService(MVInvCommandCompletion.class);
@@ -113,7 +118,15 @@ public class MultiverseInventories extends JavaPlugin {
             getService(PlayerInventoryCheckpoints.class).start();
             getService(InventoryHistory.class).start();
             ready = true;
-            finishGroupLoad();
+            getServer().getScheduler().runTask(this, () -> {
+                if (ready) {
+                    if (config.getFirstRun() && !getServer().getWorlds().isEmpty()) {
+                        config.setFirstRun(false).get();
+                        config.save().get();
+                    }
+                    reportGroupConflicts();
+                }
+            });
             getLogger().info("Profile storage: " + storage.status());
             registerOptionalIntegrations();
             getLogger().info("Multiverse integration: " + multiverseStatus);
@@ -172,6 +185,9 @@ public class MultiverseInventories extends JavaPlugin {
             return;
         }
         try {
+            if (bulkEdits != null) {
+                bulkEdits.close();
+            }
             if (ready) {
                 cleanUp("close the history menu", () -> getService(HistoryMenu.class).close());
                 saveOnlinePlayers();
@@ -183,6 +199,9 @@ public class MultiverseInventories extends JavaPlugin {
 
     private void tearDown() {
         ready = false;
+        if (bulkEdits != null) {
+            bulkEdits.close();
+        }
         HandlerList.unregisterAll(this);
         getServer().getScheduler().cancelTasks(this);
         MultiverseInventoriesApi.shutdown();
@@ -305,6 +324,10 @@ public class MultiverseInventories extends JavaPlugin {
         return serviceLocator;
     }
 
+    public BulkEditRunner getBulkEditRunner() {
+        return bulkEdits;
+    }
+
     public StorageRuntime getStorageRuntime() {
         return storage;
     }
@@ -323,37 +346,22 @@ public class MultiverseInventories extends JavaPlugin {
         var config = getService(InventoriesConfig.class);
         var previous = config.getConfig().getConfigurationSection("storage");
         var storageSettings = previous == null ? java.util.Map.of() : previous.getValues(true);
-        config.load().get();
+        try {
+            config.reloadWithGroups();
+        } catch (Exception failure) {
+            String message = "InventoryNexus reload rejected. " + failure.getMessage();
+            getLogger().warning(message);
+            throw new GroupPolicyException(message, failure);
+        }
         var reloaded = config.getConfig().getConfigurationSection("storage");
         if (reloaded != null && !storageSettings.equals(reloaded.getValues(true))) {
             getLogger().info("Storage configuration is applied after a full server restart.");
         }
-        loadGroups();
         getService(PlayerInventoryCheckpoints.class).reschedule();
-        finishGroupLoad();
+        reportGroupConflicts();
     }
 
-    private void loadGroups() {
-        getService(WorldGroupManager.class).load().get();
-        getService(ProfileContainerStoreProvider.class).clearCache();
-        getService(ProfileCacheManager.class).clearAllCache();
-    }
-
-    private void finishGroupLoad() {
-        getServer().getScheduler().runTask(this, () -> {
-            if (!ready) {
-                return;
-            }
-            var config = getService(InventoriesConfig.class);
-            var groups = getService(WorldGroupManager.class);
-            if (config.getFirstRun()) {
-                if (groups.getGroups().isEmpty()) {
-                    groups.createDefaultGroup();
-                }
-                config.setFirstRun(false).get();
-                config.save().get();
-            }
-            groups.checkForConflicts().sendConflictIssue(commandManager.getConsoleCommandIssuer());
-        });
+    private void reportGroupConflicts() {
+        getService(WorldGroupManager.class).checkForConflicts().sendConflictIssue(commandManager.getConsoleCommandIssuer());
     }
 }

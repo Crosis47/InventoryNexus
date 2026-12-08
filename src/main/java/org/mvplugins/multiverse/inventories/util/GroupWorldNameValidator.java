@@ -13,7 +13,16 @@ public class GroupWorldNameValidator {
             return false;
         }
         // For the new wildcard and regex support
-        if (worldName.contains("*") || worldName.startsWith("r=")) {
+        String normalized = worldName.toLowerCase(java.util.Locale.ROOT);
+        if (normalized.startsWith("r=")) {
+            try {
+                java.util.regex.Pattern.compile(normalized.substring(2));
+                return normalized.length() > 2;
+            } catch (java.util.regex.PatternSyntaxException invalid) {
+                return false;
+            }
+        }
+        if (worldName.contains("*")) {
             return true;
         }
         return !worldName.equals(".") && !worldName.equals("..")

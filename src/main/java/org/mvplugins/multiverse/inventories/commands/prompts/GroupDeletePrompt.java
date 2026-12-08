@@ -38,8 +38,7 @@ final class GroupDeletePrompt extends InventoriesPrompt {
         final WorldGroup group = worldGroupManager.getGroup(input);
         if (group == null) {
             issuer.sendError(MVInvi18n.ERROR_NOGROUP, replace("{group}").with(input));
-        } else {
-            worldGroupManager.removeGroup(group);
+        } else if (editGroup(() -> worldGroupManager.removeGroup(group))) {
             issuer.sendInfo(MVInvi18n.GROUP_REMOVED, replace("{group}").with(input));
         }
         return Prompt.END_OF_CONVERSATION;

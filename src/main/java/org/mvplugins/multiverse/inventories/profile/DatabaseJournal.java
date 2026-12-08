@@ -22,7 +22,7 @@ import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 
 final class DatabaseJournal {
 
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     private static final int MAX_FIELD_BYTES = 64 * 1024 * 1024;
     private final Path directory;
     private long next;
@@ -84,6 +84,7 @@ final class DatabaseJournal {
                 text(out, snapshot.lastKnownName());
                 text(out, snapshot.lastWorld());
                 out.writeBoolean(snapshot.loadOnLogin());
+                text(out, snapshot.inventoryReloads());
             }
         }
         out.writeBoolean(edit.names() != null);
@@ -98,7 +99,8 @@ final class DatabaseJournal {
 
     static DatabaseState.Edit read(Path entry) throws IOException {
         try (var in = new DataInputStream(Files.newInputStream(entry))) {
-            if (in.readInt() != VERSION) {
+            int version = in.readInt();
+            if (version != 1 && version != VERSION) {
                 throw new IOException("Unsupported MariaDB journal version: " + entry.getFileName());
             }
             var profiles = new ArrayList<DatabaseState.ProfileEdit>();
@@ -109,7 +111,8 @@ final class DatabaseJournal {
             var globals = new ArrayList<DatabaseState.GlobalEdit>();
             for (int remaining = count(in); remaining > 0; remaining--) {
                 UUID player = UUID.fromString(text(in));
-                var snapshot = in.readBoolean() ? new GlobalProfile.Snapshot(player, text(in), text(in), in.readBoolean()) : null;
+                var snapshot = in.readBoolean() ? new GlobalProfile.Snapshot(player, text(in), text(in), in.readBoolean(),
+                        version == 1 ? "" : text(in)) : null;
                 globals.add(new DatabaseState.GlobalEdit(player, snapshot));
             }
             Map<UUID, String> names = null;

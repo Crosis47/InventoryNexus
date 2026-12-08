@@ -39,6 +39,7 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
     private CompletableFuture<Void> writes = CompletableFuture.completedFuture(null);
     private volatile Throwable flushFailure;
     private volatile boolean closed;
+    private boolean closing;
 
     MariaDbLiveStorage(MariaDbProfileStorage database, DatabaseJournal journal, int capacity, Logger logger) throws IOException {
         this.database = database;
@@ -68,6 +69,17 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
 
     String status() {
         return "MariaDB | pending writes " + pending.get() + (flushFailure == null ? "" : " | restart required for recovery");
+    }
+
+    /** Capture the publication tail under the same lock as journal admission. */
+    synchronized <T> CompletableFuture<T> publish(Supplier<CompletableFuture<T>> submit) {
+        if (closing || flushFailure != null) {
+            return CompletableFuture.failedFuture(new IllegalStateException(
+                    "MariaDB cannot publish this bulk edit. Pending journal entries are retained for recovery.", flushFailure));
+        }
+        var accepted = submit.get();
+        var publication = writes;
+        return accepted.thenCompose(value -> publication.thenApply(ignored -> value));
     }
 
     @Override
@@ -203,6 +215,34 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
         });
     }
 
+    @Override
+    public synchronized CompletableFuture<Void> modifyGlobalProfile(GlobalProfileKey key, Consumer<GlobalProfile> change,
+                                                                     List<InventoryProfileChange> inventoryChanges) {
+        return complete(() -> {
+            checkHealthy();
+            var rows = InventoryProfileChange.byOwner(inventoryChanges).entrySet().stream().map(entry -> {
+                var owner = entry.getKey();
+                var payload = profiles.get(key(owner));
+                return InventoryProfileChange.edit(owner, entry.getValue(),
+                        payload == null ? Map.of() : PlayerProfileJsonSerializer.decodeRecord(payload));
+            }).toList();
+            UUID player = key.getPlayerUUID();
+            var previous = globals.get(player);
+            var global = previous == null ? new GlobalProfile(player, key.getPlayerName(), "", false) : previous.toProfile();
+            var before = global.snapshot();
+            change.accept(global);
+            var after = global.snapshot();
+            var globalEdits = before.equals(after) ? List.<DatabaseState.GlobalEdit>of()
+                    : List.of(new DatabaseState.GlobalEdit(player, after));
+            commit(new DatabaseState.Edit(rows, globalEdits, null));
+            rows.forEach(row -> profiles.put(row.key(), row.payload()));
+            if (!globalEdits.isEmpty()) {
+                globals.put(player, after);
+            }
+            return null;
+        });
+    }
+
     private void replaceGlobal(GlobalProfile.Snapshot snapshot) {
         UUID player = snapshot.uuid();
         if (!snapshot.equals(globals.get(player))) {
@@ -263,6 +303,9 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
     }
 
     private void commit(DatabaseState.Edit edit) {
+        if (closing) {
+            throw new RejectedExecutionException("InventoryNexus MariaDB journal is closing");
+        }
         if (pending.get() >= capacity) {
             throw new IllegalStateException("InventoryNexus has reached the MariaDB journal capacity");
         }
@@ -313,8 +356,13 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
 
     @Override
     public void close() {
+        CompletableFuture<Void> publication;
+        synchronized (this) {
+            closing = true;
+            publication = writes;
+        }
         try {
-            writes.get(30, TimeUnit.SECONDS);
+            publication.get(30, TimeUnit.SECONDS);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
         } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
@@ -330,7 +378,7 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
     }
 
     private static GlobalProfile profile(GlobalProfile.Snapshot snapshot) {
-        return new GlobalProfile(snapshot.uuid(), snapshot.lastKnownName(), snapshot.lastWorld(), snapshot.loadOnLogin());
+        return snapshot.toProfile();
     }
 
     private static <T> CompletableFuture<T> complete(Supplier<T> work) {

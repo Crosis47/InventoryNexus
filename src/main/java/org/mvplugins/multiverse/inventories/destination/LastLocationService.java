@@ -17,6 +17,7 @@ import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.util.FutureNow;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 
 @Service
 public final class LastLocationService {
@@ -59,6 +60,14 @@ public final class LastLocationService {
     }
 
     public CompletableFuture<Boolean> teleport(Player player, Location requested, boolean checkSafety) {
+        return teleport(player, requested, checkSafety, () -> true);
+    }
+
+    public CompletableFuture<Boolean> teleport(Player player, Location requested, boolean checkSafety,
+                                                BooleanSupplier stillCurrent) {
+        if (!stillCurrent.getAsBoolean()) {
+            return CompletableFuture.completedFuture(false);
+        }
         Location destination = liveLocation(requested);
         if (destination == null || destination.equals(player.getLocation())) {
             return CompletableFuture.completedFuture(false);
@@ -71,14 +80,15 @@ public final class LastLocationService {
 
         // Paper completes chunk loading on the server thread. A player who moved in the meantime keeps their new position.
         try {
-            return world.getChunkAtAsync(destination).thenApply(chunk -> player.isOnline()
+            return world.getChunkAtAsync(destination).thenApply(chunk -> stillCurrent.getAsBoolean() && player.isOnline()
                     && player.getLocation().getWorld().equals(origin.getWorld())
                     && player.getLocation().distanceSquared(origin) < 1
                     && (!checkSafety || isSafe(destination))
                     && player.teleport(destination, TeleportCause.PLUGIN));
         } catch (NoSuchMethodError unsupportedServer) {
             return CompletableFuture.completedFuture(world.isChunkLoaded(destination.getBlockX() >> 4, destination.getBlockZ() >> 4)
-                    && (!checkSafety || isSafe(destination)) && player.teleport(destination, TeleportCause.PLUGIN));
+                    && (!checkSafety || isSafe(destination)) && stillCurrent.getAsBoolean()
+                    && player.teleport(destination, TeleportCause.PLUGIN));
         }
     }
 

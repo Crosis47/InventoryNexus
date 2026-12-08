@@ -70,6 +70,15 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
     }
 
     public CompletableFuture<ShareTransitionOutcome> handleSharingWithOutcome() {
+        playerShareHandlingState.beginTransition(player);
+        try {
+            return transfer();
+        } finally {
+            playerShareHandlingState.endTransition(player);
+        }
+    }
+
+    private CompletableFuture<ShareTransitionOutcome> transfer() {
         long startTime = System.nanoTime();
         this.prepareProfiles();
         ShareHandlingEvent event = this.createEvent();
@@ -85,8 +94,11 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
             storage.checkHealthy();
             var reads = affectedProfiles.getReadProfiles().stream().filter(profile -> !profile.getShares().isEmpty()).toList();
             var writes = affectedProfiles.getWriteProfiles().stream().filter(profile -> !profile.getShares().isEmpty()).toList();
-            var incoming = reads.stream()
-                    .map(profile -> profileDataStore.getPlayerProfile(profile.getProfileKey())).toList();
+            if (!reads.isEmpty() && inventories.getServiceLocator().getService(PlayerInventoryCheckpoints.class)
+                    .hasInventoryEdit(player.getUniqueId())) {
+                throw new IllegalStateException("A stored inventory edit is being committed for " + player.getName());
+            }
+            var incoming = reads.stream().map(profile -> loadIncoming(profile.getProfileKey())).toList();
             if (reads.isEmpty() && writes.isEmpty()) {
                 return CompletableFuture.completedFuture(ShareTransitionOutcome.UNCHANGED);
             }
@@ -123,6 +135,14 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
 
     protected abstract void prepareProfiles();
 
+    protected CompletableFuture<PlayerProfile> loadIncoming(ProfileKey key) {
+        return profileDataStore.getPlayerProfile(key);
+    }
+
+    protected List<PlayerProfile> prepareIncoming(List<PersistingProfile> routes, List<PlayerProfile> incoming) {
+        return incoming;
+    }
+
     protected void captureHistory() {
     }
 
@@ -151,6 +171,7 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
         if (incoming.isEmpty()) {
             return;
         }
+        var prepared = prepareIncoming(reads, incoming);
         var retained = new ProfileDataSnapshot();
         var inventoryShares = Sharables.fromSharables(Sharables.INVENTORY, Sharables.ARMOR,
                 Sharables.OFF_HAND, Sharables.ENDER_CHEST);
@@ -158,9 +179,9 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
         var rollback = retained.snapshotForStorage();
         playerShareHandlingState.setPlayerAffectedProfiles(player, affectedProfiles);
         try {
-            var loaded = incoming.iterator();
+            var loaded = prepared.iterator();
             for (PersistingProfile readProfile : reads) {
-                ShareHandlingUpdater.applyProfile(player, readProfile, loaded.next());
+                applyIncoming(readProfile, loaded.next());
             }
         } catch (RuntimeException failure) {
             for (var share : inventoryShares) {
@@ -174,6 +195,10 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
         } finally {
             playerShareHandlingState.removePlayerAffectedProfiles(player);
         }
+    }
+
+    protected void applyIncoming(PersistingProfile route, PlayerProfile incoming) {
+        ShareHandlingUpdater.applyProfile(player, route, incoming);
     }
 
     private CompletableFuture<List<PlayerProfile>> prepareOutgoing(List<PersistingProfile> writes, ProfileDataSnapshot snapshot) {

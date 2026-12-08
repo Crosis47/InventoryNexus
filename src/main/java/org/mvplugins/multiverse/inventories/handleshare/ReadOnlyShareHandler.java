@@ -1,21 +1,39 @@
 package org.mvplugins.multiverse.inventories.handleshare;
 
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
+import org.mvplugins.multiverse.inventories.destination.LastLocationService;
 import org.mvplugins.multiverse.inventories.event.ReadOnlyShareHandlingEvent;
 import org.mvplugins.multiverse.inventories.event.ShareHandlingEvent;
-import org.mvplugins.multiverse.inventories.profile.group.WorldGroup;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
+import org.mvplugins.multiverse.inventories.profile.data.ProfileDataSnapshot;
+import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile;
+import org.mvplugins.multiverse.inventories.profile.InventoryProfileChange;
+import org.bukkit.inventory.ItemStack;
+import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.share.Shares;
 
+import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 
 public final class ReadOnlyShareHandler extends ShareHandler {
 
     private final String world;
     private final ProfileType mode;
+    private SavedInventoryOwners carried;
+    private List<PersistingProfile> editedOwners;
+    private Map<String, Map<Integer, String>> editedSlots;
+    private BooleanSupplier refreshStillCurrent;
+    private Location bulkLocation;
 
     public ReadOnlyShareHandler(MultiverseInventories inventories, Player player) {
         this(inventories, player, player.getWorld().getName(), ProfileTypes.forPlayer(player));
@@ -33,22 +51,148 @@ public final class ReadOnlyShareHandler extends ShareHandler {
         return List.copyOf(handler.affectedProfiles.getReadProfiles());
     }
 
+    public static ShareTransitionOutcome restoreAfterPolicyChange(MultiverseInventories inventories, Player player,
+                                                                   SavedInventoryOwners carried) {
+        var handler = new ReadOnlyShareHandler(inventories, player);
+        handler.carried = carried;
+        return handler.handleSharingWithOutcome().join();
+    }
+
+    /** Reloads only the active shares affected by a confirmed bulk edit. */
+    public static CompletableFuture<ShareTransitionOutcome> refreshBulkEdit(MultiverseInventories inventories, Player player,
+                                                                             List<PersistingProfile> routes,
+                                                                             BooleanSupplier stillCurrent) {
+        var handler = new ReadOnlyShareHandler(inventories, player);
+        handler.editedOwners = routes;
+        handler.refreshStillCurrent = stillCurrent;
+        return handler.handleSharingWithOutcome().thenCompose(handler::refreshBulkLocation);
+    }
+
+    private CompletableFuture<ShareTransitionOutcome> refreshBulkLocation(ShareTransitionOutcome outcome) {
+        if (bulkLocation == null || bulkLocation.equals(player.getLocation())) {
+            return CompletableFuture.completedFuture(outcome);
+        }
+        var locations = inventories.getServiceLocator().getService(LastLocationService.class);
+        return locations.teleport(player, bulkLocation, false, refreshStillCurrent).thenApply(moved -> {
+            if (!moved) {
+                throw new IllegalStateException("The stored location could not be applied during the bulk edit refresh");
+            }
+            return outcome;
+        });
+    }
+
+    /** Replays edits to the carried source before any world, mode or policy handoff. */
+    public static ShareTransitionOutcome reloadEditedInventory(MultiverseInventories inventories, Player player,
+                                                                 SavedInventoryOwners source, Map<String, Map<Integer, String>> pending) {
+        var routes = new LinkedHashMap<ProfileKey, Shares>();
+        for (var share : List.of(Sharables.INVENTORY, Sharables.ARMOR, Sharables.OFF_HAND)) {
+            var key = source.readOwner(share);
+            if (key != null && pending.containsKey(InventoryProfileChange.reloadToken(key, share))) {
+                routes.computeIfAbsent(key, ignored -> Sharables.noneOf()).add(share);
+            }
+        }
+        if (routes.isEmpty()) {
+            return ShareTransitionOutcome.UNCHANGED;
+        }
+        var handler = new ReadOnlyShareHandler(inventories, player);
+        handler.editedSlots = pending;
+        handler.editedOwners = routes.entrySet().stream()
+                .map(entry -> new PersistingProfile(entry.getValue(), entry.getKey())).toList();
+        return handler.handleSharingWithOutcome().join();
+    }
+
+    @Override
+    protected CompletableFuture<PlayerProfile> loadIncoming(ProfileKey key) {
+        if (editedSlots == null) {
+            return super.loadIncoming(key);
+        }
+        // Clearing the final off-hand item can leave its stored record empty.
+        return profileDataStore.findPlayerProfile(key).thenApply(result -> result.orElseGet(() -> PlayerProfile.newProfile(key)));
+    }
+
+    @Override
+    protected List<PlayerProfile> prepareIncoming(List<PersistingProfile> routes, List<PlayerProfile> stored) {
+        if (refreshStillCurrent != null && !refreshStillCurrent.getAsBoolean()) {
+            throw new IllegalStateException("The active profile changed during the bulk edit refresh");
+        }
+        if (editedSlots == null) {
+            return stored;
+        }
+        var prepared = new ArrayList<PlayerProfile>(routes.size());
+        boolean original = true;
+        boolean applied = true;
+        for (int index = 0; index < routes.size(); index++) {
+            var route = routes.get(index);
+            var carried = PlayerProfile.newProfile(route.getProfileKey());
+            for (var share : route.getShares()) {
+                share.getHandler().updateProfile(carried, player);
+                var slots = editedSlots.get(InventoryProfileChange.reloadToken(route.getProfileKey(), share));
+                var replay = InventoryProfileChange.replay(share, carried.get(share), stored.get(index).get(share), slots);
+                original &= replay.original();
+                applied &= replay.applied();
+                carried.getData().put(share, replay.value());
+            }
+            prepared.add(carried);
+        }
+        if (!original && !applied) {
+            throw new InventoryProfileChange.Refused(
+                    "Carried items conflict with the pending offline edit. Resolve the affected profile before login.");
+        }
+        return prepared;
+    }
+
+    @Override
+    protected void applyIncoming(PersistingProfile route, PlayerProfile incoming) {
+        if (refreshStillCurrent != null && route.getShares().contains(Sharables.LAST_LOCATION)) {
+            var shares = Sharables.fromShares(route.getShares());
+            shares.remove(Sharables.LAST_LOCATION);
+            bulkLocation = incoming.get(Sharables.LAST_LOCATION);
+            route = new PersistingProfile(shares, route.getProfileKey());
+        }
+        super.applyIncoming(route, incoming);
+    }
+
     @Override
     protected void prepareProfiles() {
-        List<WorldGroup> worldGroups = worldGroupManager.getGroupsForWorld(world);
-        Shares unhandledShares = worldGroups.isEmpty() && !inventoriesConfig.getUseOptionalsForUngroupedWorlds()
-                ? Sharables.standardOf() : Sharables.enabledOf();
-        for (WorldGroup worldGroup : worldGroups) {
-            affectedProfiles.addReadProfile(worldGroup.getGroupProfileContainer().getProfileKey(mode, player), worldGroup.getApplicableShares());
-            unhandledShares.removeAll(worldGroup.getApplicableShares());
-            unhandledShares.removeAll(worldGroup.getDisabledShares());
+        if (editedOwners != null) {
+            affectedProfiles.addResolvedProfiles(editedOwners, true);
+            return;
         }
-        if (!unhandledShares.isEmpty()) {
-            affectedProfiles.addReadProfile(
-                    worldProfileContainerStore.getContainer(world).getProfileKey(mode, player),
-                    unhandledShares
-            );
+        var policy = ownership.policy();
+        var reads = policy.profiles(player, world, mode, false);
+        if (carried == null) {
+            affectedProfiles.addResolvedProfiles(reads, true);
+            return;
         }
+        var destination = SavedInventoryOwners.capture(policy, player, world, player.getGameMode());
+        var changed = carried.changedReads(destination);
+        var writes = new LinkedHashMap<ProfileKey, Shares>();
+        for (var share : changed) {
+            var source = carried.recoveryOwner(share);
+            if (source != null && !source.equals(destination.readOwner(share))) {
+                writes.computeIfAbsent(source, ignored -> Sharables.noneOf()).add(share);
+            } else if (hasCarriedItems(share)) {
+                throw new IllegalStateException("No separate outgoing profile can secure " + share.getNames()[0]
+                        + " for " + player.getName() + " during the policy change");
+            }
+        }
+        affectedProfiles.addResolvedProfiles(writes.entrySet().stream()
+                .map(entry -> new PersistingProfile(entry.getValue(), entry.getKey())).toList(), false);
+        affectedProfiles.addResolvedProfiles(reads.stream().map(profile -> {
+            var shares = Sharables.fromShares(profile.getShares());
+            shares.retainAll(changed);
+            return new PersistingProfile(shares, profile.getProfileKey());
+        }).toList(), true);
+    }
+
+    private boolean hasCarriedItems(Sharable<?> share) {
+        var snapshot = new ProfileDataSnapshot();
+        share.getHandler().updateProfile(snapshot, player);
+        return switch (snapshot.get(share)) {
+            case ItemStack item -> !item.isEmpty();
+            case ItemStack[] items -> Arrays.stream(items).anyMatch(item -> item != null && !item.isEmpty());
+            case null, default -> false;
+        };
     }
 
     @Override

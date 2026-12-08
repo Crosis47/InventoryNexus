@@ -184,7 +184,7 @@ public final class InventoryGUIHelper {
 
     private ItemStack createHealthDisplayItem(@Nullable Double health, @Nullable Double maxHealth) {
         List<String> lore = new ArrayList<>();
-        if (health == null) {
+        if (health == null || maxHealth == null) {
             lore.add(ChatColor.RED + "N/A (No Data)");
         } else {
             DecimalFormat df = new DecimalFormat("0.0");
@@ -195,7 +195,7 @@ public final class InventoryGUIHelper {
 
     private ItemStack createLevelDisplayItem(@Nullable Integer level, @Nullable Float exp) {
         List<String> lore = new ArrayList<>();
-        if (level == null) {
+        if (level == null || exp == null) {
             lore.add(ChatColor.RED + "N/A (No Data)");
         } else {
             lore.add(ChatColor.WHITE + "Level: " + ChatColor.GREEN + level);
@@ -206,7 +206,7 @@ public final class InventoryGUIHelper {
 
     private ItemStack createFoodDisplayItem(@Nullable Integer foodLevel, @Nullable Float saturation) {
         List<String> lore = new ArrayList<>();
-        if (foodLevel == null) {
+        if (foodLevel == null || saturation == null) {
             lore.add(ChatColor.RED + "N/A (No Data)");
         }
         lore.add(ChatColor.WHITE + "Food: " + ChatColor.GOLD + foodLevel + ChatColor.WHITE + " / " + ChatColor.GOLD + "20");

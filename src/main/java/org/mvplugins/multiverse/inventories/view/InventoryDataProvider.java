@@ -1,338 +1,489 @@
 package org.mvplugins.multiverse.inventories.view;
 
-import com.dumptruckman.minecraft.util.Logging;
+import jakarta.inject.Inject;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.ApiStatus;
-import org.jvnet.hk2.annotations.Service;
-import jakarta.inject.Inject;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
-import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
-import org.mvplugins.multiverse.inventories.handleshare.SingleShareReader;
-import org.mvplugins.multiverse.inventories.handleshare.SingleShareWriter;
+import org.mvplugins.multiverse.inventories.handleshare.PlayerShareHandlingState;
+import org.mvplugins.multiverse.inventories.handleshare.ProfileOwnership;
 import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
 import org.mvplugins.multiverse.inventories.history.InventoryHistory;
+import org.mvplugins.multiverse.inventories.profile.InventoryProfileChange;
+import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints;
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
-import org.mvplugins.multiverse.inventories.profile.container.ProfileContainer;
-import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStoreProvider;
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile;
+import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
-import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 
+import java.util.HashMap;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.function.Supplier;
+import java.util.function.BooleanSupplier;
 
-/**
- * Provides methods for asynchronously loading player inventory data.
- * This class encapsulates the business logic for fetching inventory, armor, and off-hand contents.
- *
- * @since 5.2
- */
+/** Loads inventory snapshots and commits changes to their captured owners. */
 @ApiStatus.Experimental
 @ApiStatus.AvailableSince("5.2")
 @Service
 public final class InventoryDataProvider {
 
-    private final ProfileDataSource profileDataSource;
-    private final ProfileContainerStoreProvider profileContainerStoreProvider;
-    private final MultiverseInventories inventories;
-    private final InventoriesConfig inventoriesConfig;
+    private static final List<Sharable<?>> DISPLAY = List.of(Sharables.INVENTORY, Sharables.ARMOR, Sharables.OFF_HAND,
+            Sharables.HEALTH, Sharables.MAX_HEALTH, Sharables.LEVEL, Sharables.EXPERIENCE, Sharables.FOOD_LEVEL,
+            Sharables.SATURATION, Sharables.LAST_LOCATION);
+
+    private final ProfileDataSource source;
+    private final MultiverseInventories plugin;
+    private final ProfileOwnership ownership;
+    private final PlayerInventoryCheckpoints checkpoints;
+    private final PlayerShareHandlingState transitions;
+    private final InventoryHistory history;
+    private final WorldGroupManager groups;
 
     @Inject
-    InventoryDataProvider(
-            @NotNull ProfileDataSource profileDataSource,
-            @NotNull ProfileContainerStoreProvider profileContainerStoreProvider,
-            @NotNull MultiverseInventories inventories,
-            @NotNull InventoriesConfig inventoriesConfig
-    ) {
-        this.profileDataSource = profileDataSource;
-        this.profileContainerStoreProvider = profileContainerStoreProvider;
-        this.inventories = inventories;
-        this.inventoriesConfig = inventoriesConfig;
+    InventoryDataProvider(ProfileDataSource source, MultiverseInventories plugin, ProfileOwnership ownership,
+                          PlayerInventoryCheckpoints checkpoints, PlayerShareHandlingState transitions,
+                          InventoryHistory history, WorldGroupManager groups) {
+        this.source = source;
+        this.plugin = plugin;
+        this.ownership = ownership;
+        this.checkpoints = checkpoints;
+        this.transitions = transitions;
+        this.history = history;
+        this.groups = groups;
     }
 
-    /**
-     * Asynchronously loads a player's inventory data.
-     * If the player is online AND in the specified world, it attempts to get their live inventory.
-     * Otherwise (offline or online in a different world), it loads from Multiverse-Inventories' stored profiles.
-     *
-     * @param targetPlayer The OfflinePlayer whose inventory data to load.
-     * @param worldName The name of the world to load the inventory from (either live or stored).
-     * @return A CompletableFuture that will complete with PlayerInventoryData or an exception.
-     *
-     * @since 5.2
-     */
     @ApiStatus.AvailableSince("5.2")
-    public CompletableFuture<PlayerInventoryData> loadPlayerInventoryData(
-            @NotNull OfflinePlayer targetPlayer,
-            @NotNull String worldName
-    ) {
-        // If the player is online, prioritize getting their live inventory
-        if (!targetPlayer.isOnline()) {
-            return loadInventoryDataFromProfileStorage(targetPlayer, worldName);
-        }
-
-        Player onlineTarget = targetPlayer.getPlayer();
-        // Ensure onlineTarget is not null and their current world matches the requested worldName
-        if (onlineTarget != null && onlineTarget.getWorld().getName().equalsIgnoreCase(worldName)) {
-            return loadInventoryDataFromPlayer(onlineTarget, worldName);
-        }
-        // If online but in a different world, or getPlayer() returned null, fall through to stored data logic
-        if (onlineTarget != null) {
-            Logging.fine("Player " + targetPlayer.getName() + " is online but in world " + onlineTarget.getWorld().getName() + ". Loading stored data for " + worldName + ".");
-        } else {
-            Logging.warning("Player " + targetPlayer.getName() + " is online but getPlayer() returned null. Falling back to stored data.");
-        }
-        // If the player is offline or online in a different world, or live data failed, load from Multiverse-Inventories' stored profiles
-        return loadInventoryDataFromProfileStorage(targetPlayer, worldName);
+    public CompletableFuture<PlayerInventoryData> loadPlayerInventoryData(@NotNull OfflinePlayer target,
+                                                                          @NotNull String world) {
+        return load(target, world, null).thenApply(InventorySnapshot::data);
     }
 
-    private CompletableFuture<PlayerInventoryData> loadInventoryDataFromPlayer(
-            @NotNull Player onlineTarget,
-            @NotNull String worldName
-    ) {
-        // Get the actual ProfileType for the online player
-        ProfileType profileType = ProfileTypes.forPlayer(onlineTarget);
-        // Return immediately with live data
-        return CompletableFuture.completedFuture(new PlayerInventoryData(
-                onlineTarget.getInventory().getContents(),
-                onlineTarget.getInventory().getArmorContents(),
-                onlineTarget.getInventory().getItemInOffHand(),
-                InventoryStatus.LIVE_INVENTORY,
-                profileType,
-                onlineTarget.getHealth(),
-                onlineTarget.getMaxHealth(), //todo: Use attributes instead of this deprecated method
-                onlineTarget.getLevel(),
-                onlineTarget.getExp(),
-                onlineTarget.getFoodLevel(),
-                onlineTarget.getSaturation(),
-                String.format("%s (%.1f, %.1f, %.1f)",
-                        onlineTarget.getWorld().getName(),
-                        onlineTarget.getLocation().getX(),
-                        onlineTarget.getLocation().getY(),
-                        onlineTarget.getLocation().getZ())
-        ));
+    public CompletableFuture<InventorySnapshot> load(OfflinePlayer target, String world) {
+        return load(target, world, null);
     }
 
-    private CompletableFuture<PlayerInventoryData> loadInventoryDataFromProfileStorage(
-            @NotNull OfflinePlayer targetPlayer,
-            @NotNull String worldName
-    ) {
-        return CompletableFuture.supplyAsync(() -> {
-            ProfileContainer container = profileContainerStoreProvider.getStore(ContainerType.WORLD)
-                    .getContainer(worldName);
-            if (container == null) {
-                throw new IllegalStateException("Could not load profile container for world: " + worldName);
+    CompletableFuture<InventorySnapshot> loadKnownWorld(OfflinePlayer target, String world) {
+        return onServer(() -> resolveWorld(world)).thenCompose(future -> future)
+                .thenCompose(canonical -> load(target, canonical, null));
+    }
+
+    private CompletableFuture<String> resolveWorld(String world) {
+        return knownWorld(world).map(CompletableFuture::completedFuture).orElseGet(() ->
+                source.listContainerDataNamesAsync(ContainerType.WORLD).thenApply(names -> names.stream()
+                        .filter(name -> name.equalsIgnoreCase(world)).findFirst()
+                        .orElseThrow(() -> new InventoryProfileChange.Refused("Unknown world: " + world))));
+    }
+
+    private Optional<String> knownWorld(String world) {
+        return Bukkit.getWorlds().stream().map(org.bukkit.World::getName)
+                .filter(name -> name.equalsIgnoreCase(world)).findFirst()
+                .or(() -> groups.getGroups().stream().flatMap(group -> group.getConfigWorlds().stream())
+                        .filter(name -> name.equalsIgnoreCase(world)).findFirst());
+    }
+
+    private CompletableFuture<InventorySnapshot> load(OfflinePlayer target, String world, ProfileType requested) {
+        return onServer(() -> beginLoad(target, knownWorld(world).orElse(world), requested)).thenCompose(future -> future);
+    }
+
+    private CompletableFuture<InventorySnapshot> beginLoad(OfflinePlayer target, String world, ProfileType requested) {
+        var policy = ownership.policy();
+        var online = Bukkit.getPlayer(target.getUniqueId());
+        var active = online == null ? null : checkpoints.activeOwner(online);
+        var physical = physicalOwner(online);
+        if (online == null && checkpoints.hasQuitCustody(target.getUniqueId())) {
+            return CompletableFuture.failedFuture(new InventoryProfileChange.Refused("The player's inventory save is unfinished. Retry shortly."));
+        }
+        if (online != null && transitions.isTransitioning(online)) {
+            return CompletableFuture.failedFuture(InventoryProfileChange.conflict());
+        }
+        var liveRoutes = online == null ? Map.<Sharable<?>, ProfileKey>of() : liveRoutes(online);
+        var liveData = new HashMap<Sharable<?>, Object>();
+        if (online != null) {
+            var inv = online.getInventory();
+            liveData.put(Sharables.INVENTORY, InventorySlots.copy(inv.getStorageContents(), 36));
+            liveData.put(Sharables.ARMOR, InventorySlots.copy(inv.getArmorContents(), 4));
+            liveData.put(Sharables.OFF_HAND, InventorySlots.copy(inv.getItemInOffHand()));
+            liveData.put(Sharables.HEALTH, online.getHealth());
+            liveData.put(Sharables.MAX_HEALTH, online.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH).getValue());
+            liveData.put(Sharables.LEVEL, online.getLevel());
+            liveData.put(Sharables.EXPERIENCE, online.getExp());
+            liveData.put(Sharables.FOOD_LEVEL, online.getFoodLevel());
+            liveData.put(Sharables.SATURATION, online.getSaturation());
+            liveData.put(Sharables.LAST_LOCATION, online.getLocation());
+        }
+        if (active != null && (active.world().equalsIgnoreCase(world) || online.getWorld().getName().equalsIgnoreCase(world))
+                && (requested == null || requested.equals(policy.settings().type(active.mode())))) {
+            var layout = new Layout(policy.settings().type(active.mode()), liveRoutes);
+            return CompletableFuture.completedFuture(new InventorySnapshot(target.getUniqueId(), world, layout.type(),
+                    layout.owners(), liveRoutes, online, active, physical, true,
+                    data(liveData, InventoryStatus.LIVE_INVENTORY, layout.type(), true)));
+        }
+
+        var layouts = requested == null
+                ? List.of(GameMode.SURVIVAL, GameMode.CREATIVE, GameMode.ADVENTURE, GameMode.SPECTATOR).stream()
+                    .map(policy.settings()::type).distinct().map(type -> layout(policy, target, world, type)).toList()
+                : List.of(layout(policy, target, world, requested));
+        var reads = new ProfileReads(liveRoutes);
+        var selected = selectLayout(layouts, reads, liveData, 0);
+        return selected.thenCompose(layout -> reads.load(layout, DISPLAY).thenCompose(profiles -> onServer(() -> {
+            var values = new HashMap<Sharable<?>, Object>();
+            for (var share : DISPLAY) {
+                var key = layout.owners().get(share);
+                values.put(share, key == null ? null : key.equals(liveRoutes.get(share))
+                        ? liveData.get(share) : profiles.get(key).map(profile -> profile.get(share)).orElse(null));
             }
+            boolean hasLive = DISPLAY.stream().anyMatch(share ->
+                    layout.owners().containsKey(share) && layout.owners().get(share).equals(liveRoutes.get(share)));
+            boolean hasStored = profiles.values().stream().anyMatch(Optional::isPresent);
+            var status = hasLive ? (hasStored ? InventoryStatus.MIXED_INVENTORY : InventoryStatus.LIVE_INVENTORY)
+                    : (hasStored ? InventoryStatus.STORED_INVENTORY : InventoryStatus.NO_DATA_FOUND);
+            return new InventorySnapshot(target.getUniqueId(), world, layout.type(), layout.owners(), liveRoutes,
+                    online, active, physical, false, data(values, status, layout.type(),
+                    policy.settings().optionalShares().contains(Sharables.LAST_LOCATION)));
+        })));
+    }
 
-            PlayerProfile tempProfile = loadMVInvPlayerProfile(container, targetPlayer);
-            if (tempProfile == null) {
-                throw new IllegalStateException(InventoryStatus.NO_DATA_FOUND.getFormattedMessage(targetPlayer.getName(), worldName));
-            }
-            ProfileType profileTypeToUse = tempProfile.getProfileType();
-            try {
-                ItemStack[] contents = SingleShareReader.of(inventories, targetPlayer, worldName, profileTypeToUse, Sharables.INVENTORY).read().join();
-                ItemStack[] armor = SingleShareReader.of(inventories, targetPlayer, worldName, profileTypeToUse, Sharables.ARMOR).read().join();
-                ItemStack offHand = SingleShareReader.of(inventories, targetPlayer, worldName, profileTypeToUse, Sharables.OFF_HAND).read().join();
-
-                // Non-inventory data
-                Double storedHealth = getSharableValue(Sharables.HEALTH, targetPlayer, worldName, profileTypeToUse);
-                Double storedMaxHealth = getSharableValue(Sharables.MAX_HEALTH, targetPlayer, worldName, profileTypeToUse);
-                Integer storedLevel = getSharableValue(Sharables.LEVEL, targetPlayer, worldName, profileTypeToUse);
-                Float storedExp = getSharableValue(Sharables.EXPERIENCE, targetPlayer, worldName, profileTypeToUse);
-                Integer storedFoodLevel = getSharableValue(Sharables.FOOD_LEVEL, targetPlayer, worldName, profileTypeToUse);
-                Float storedSaturationLevel = getSharableValue(Sharables.SATURATION, targetPlayer, worldName, profileTypeToUse);
-                String storedLastLocation;
-
-                // Check if LAST_LOCATION is enabled in config
-                if (!inventoriesConfig.getActiveOptionalShares().contains(Sharables.LAST_LOCATION)) {
-                    storedLastLocation = ChatColor.RED + "Disabled in Config";
-                } else { // if the location is null or the world is null
-                    Location storedLocationObject = SingleShareReader.of(inventories, targetPlayer, worldName, profileTypeToUse, Sharables.LAST_LOCATION).read().join();
-                    if (storedLocationObject == null || storedLocationObject.getWorld() == null) {
-                        storedLastLocation = "N/A (No Location Data)";
-                    } else { // if the location is valid, print the coordinates and the world
-                        storedLastLocation = String.format("%s (%.1f, %.1f, %.1f)",
-                                storedLocationObject.getWorld().getName(),
-                                storedLocationObject.getX(),
-                                storedLocationObject.getY(),
-                                storedLocationObject.getZ());
-                    }
+    private CompletableFuture<Layout> selectLayout(List<Layout> layouts, ProfileReads reads,
+                                                    Map<Sharable<?>, Object> live, int index) {
+        var candidate = layouts.get(index);
+        if (layouts.size() == 1) {
+            return CompletableFuture.completedFuture(candidate);
+        }
+        var modeSpecific = InventorySlots.SHARES.stream().filter(share -> {
+            var key = candidate.owners().get(share);
+            return key != null && layouts.stream().noneMatch(other -> other != candidate
+                    && key.equals(other.owners().get(share)));
+        }).toList();
+        return reads.load(candidate, modeSpecific).thenCompose(profiles -> {
+            for (var share : modeSpecific) {
+                var key = candidate.owners().get(share);
+                if (key.equals(reads.live.get(share)) ? live.get(share) != null
+                        : profiles.get(key).map(profile -> profile.get(share) != null).orElse(false)) {
+                    return CompletableFuture.completedFuture(candidate);
                 }
-
-                return new PlayerInventoryData(
-                        contents,
-                        armor,
-                        offHand,
-                        InventoryStatus.STORED_INVENTORY,
-                        profileTypeToUse,
-                        storedHealth,
-                        storedMaxHealth,
-                        storedLevel,
-                        storedExp,
-                        storedFoodLevel,
-                        storedSaturationLevel,
-                        storedLastLocation
-                );
-            } catch (CompletionException e) {
-                // Unwrap CompletionException to get the actual cause
-                throw new IllegalStateException("Error loading inventory data: " + e.getCause().getMessage(), e.getCause());
             }
+            return index + 1 < layouts.size() ? selectLayout(layouts, reads, live, index + 1)
+                    : selectStatsLayout(layouts, reads, 0);
         });
     }
 
-    @Nullable
-    private PlayerProfile loadMVInvPlayerProfile(ProfileContainer container, OfflinePlayer targetPlayer) {
-        PlayerProfile survivalProfile = container.getPlayerProfileNow(ProfileTypes.SURVIVAL, targetPlayer);
-        if (survivalProfile != null) {
-            return survivalProfile;
+    private CompletableFuture<Layout> selectStatsLayout(List<Layout> layouts, ProfileReads reads, int index) {
+        var candidate = layouts.get(index);
+        return reads.load(candidate, DISPLAY).thenCompose(profiles -> {
+            if (profiles.values().stream().anyMatch(Optional::isPresent)) {
+                return CompletableFuture.completedFuture(candidate);
+            }
+            if (index == layouts.size() - 1) {
+                return CompletableFuture.completedFuture(layouts.getFirst());
+            }
+            return selectStatsLayout(layouts, reads, index + 1);
+        });
+    }
+
+    private final class ProfileReads {
+        private final Map<ProfileKey, CompletableFuture<Optional<PlayerProfile>>> pending = new HashMap<>();
+        private final Map<Sharable<?>, ProfileKey> live;
+
+        private ProfileReads(Map<Sharable<?>, ProfileKey> live) {
+            this.live = live;
         }
-        for (ProfileType type : ProfileTypes.getTypes()) {
-            if (type.equals(ProfileTypes.SURVIVAL)) continue;
-            PlayerProfile profile = container.getPlayerProfileNow(type, targetPlayer);
-            if (profile != null) {
-                return profile;
+
+        CompletableFuture<Map<ProfileKey, Optional<PlayerProfile>>> load(Layout layout, List<Sharable<?>> shares) {
+            var batch = new LinkedHashMap<ProfileKey, CompletableFuture<Optional<PlayerProfile>>>();
+            for (var share : shares) {
+                var key = layout.owners().get(share);
+                if (key != null && !key.equals(live.get(share))) {
+                    batch.put(key, pending.computeIfAbsent(key, source::findPlayerProfile));
+                }
+            }
+            return CompletableFuture.allOf(batch.values().toArray(CompletableFuture[]::new)).thenApply(ignored -> {
+                var profiles = new HashMap<ProfileKey, Optional<PlayerProfile>>();
+                batch.forEach((key, future) -> profiles.put(key, future.resultNow()));
+                return profiles;
+            });
+        }
+    }
+
+    private static Layout layout(ProfileOwnership.Policy policy, OfflinePlayer target, String world, ProfileType type) {
+        var owners = new HashMap<Sharable<?>, ProfileKey>();
+        // Sharing applies routes in order. The last read supplies an overlapping share.
+        for (var route : policy.profiles(target, world, type, false)) {
+            route.getShares().forEach(share -> owners.put(share, route.getProfileKey()));
+        }
+        return new Layout(type, Map.copyOf(owners));
+    }
+
+    private Map<Sharable<?>, ProfileKey> liveRoutes(Player player) {
+        var active = checkpoints.activeOwner(player);
+        var policy = ownership.policy();
+        var routes = new HashMap<>(layout(policy, player, active.world(), policy.settings().type(active.mode())).owners());
+        checkpoints.savedInventoryOwners(player).ifPresent(saved -> {
+            for (var share : InventorySlots.SHARES) {
+                routes.remove(share);
+                var key = saved.readOwner(share);
+                if (key != null) {
+                    routes.put(share, key);
+                }
+            }
+        });
+        return Map.copyOf(routes);
+    }
+
+    private record Layout(ProfileType type, Map<Sharable<?>, ProfileKey> owners) { }
+
+    private static PlayerInventoryCheckpoints.Owner physicalOwner(Player player) {
+        return player == null ? null : new PlayerInventoryCheckpoints.Owner(player.getWorld().getName(), player.getGameMode());
+    }
+
+    private static PlayerInventoryData data(Map<Sharable<?>, Object> values, InventoryStatus status,
+                                            ProfileType type, boolean locationsEnabled) {
+        var location = (Location) values.get(Sharables.LAST_LOCATION);
+        String locationText = !locationsEnabled ? ChatColor.RED + "Disabled in Config"
+                : location == null || !location.isWorldLoaded() ? "N/A (No Location Data)"
+                : String.format("%s (%.1f, %.1f, %.1f)", location.getWorld().getName(),
+                    location.getX(), location.getY(), location.getZ());
+        return new PlayerInventoryData(
+                InventorySlots.copy((ItemStack[]) values.get(Sharables.INVENTORY), 36),
+                InventorySlots.copy((ItemStack[]) values.get(Sharables.ARMOR), 4),
+                InventorySlots.copy((ItemStack) values.get(Sharables.OFF_HAND)), status, type,
+                (Double) values.get(Sharables.HEALTH), (Double) values.get(Sharables.MAX_HEALTH),
+                (Integer) values.get(Sharables.LEVEL), (Float) values.get(Sharables.EXPERIENCE),
+                (Integer) values.get(Sharables.FOOD_LEVEL), (Float) values.get(Sharables.SATURATION), locationText);
+    }
+
+    public boolean isCurrent(InventorySnapshot snapshot, OfflinePlayer target) {
+        var current = Bukkit.getPlayer(snapshot.target());
+        if (current != snapshot.session()) {
+            return false;
+        }
+        var policy = ownership.policy();
+        var live = current == null ? Map.<Sharable<?>, ProfileKey>of() : liveRoutes(current);
+        if (current != null && (transitions.isTransitioning(current)
+                || !current.isOnline() || !Objects.equals(snapshot.physical(), physicalOwner(current))
+                || !Objects.equals(snapshot.active(), checkpoints.activeOwner(current)))) {
+            return false;
+        }
+        return live.equals(snapshot.liveOwners()) && (snapshot.directLive()
+                || layout(policy, target, snapshot.world(), snapshot.type()).owners().equals(snapshot.owners()));
+    }
+
+    public enum EditResult { UNCHANGED, APPLIED_LIVE, LIVE_SAVE_DEFERRED, SAVED, SAVED_FOR_LOGIN }
+
+    public record GiveResult(int accepted, EditResult result) { }
+
+    private record GiveTarget(ProfileKey owner, Player session, PlayerInventoryCheckpoints.Owner active,
+                              PlayerInventoryCheckpoints.Owner physical, ProfileKey liveOwner) { }
+
+    /** Adds items to the authoritative main inventory for the requested world and mode. */
+    public CompletableFuture<GiveResult> give(OfflinePlayer player, String world, ProfileType type, ItemStack request,
+                                              BooleanSupplier authorized) {
+        if (request.isEmpty()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("The item to give is empty."));
+        }
+        var item = request.clone();
+        return onServer(() -> {
+            var target = giveTarget(player, world, type);
+            boolean live = target.owner().equals(target.liveOwner());
+            var contents = live
+                    ? CompletableFuture.completedFuture(target.session().getInventory().getStorageContents())
+                    : source.findPlayerProfile(target.owner()).thenApply(profile ->
+                            profile.map(value -> value.get(Sharables.INVENTORY)).orElse(null));
+            return contents.thenCompose(current -> onServer(() -> {
+                if (!authorized.getAsBoolean()) {
+                    throw new InventoryProfileChange.Refused("You no longer have permission to give inventory items.");
+                }
+                var currentTarget = giveTarget(player, world, type);
+                if (target.session() != currentTarget.session() || !target.equals(currentTarget)) {
+                    throw InventoryProfileChange.conflict();
+                }
+                var original = InventorySlots.copy(current, 36);
+                var revised = InventorySlots.copy(original, original.length);
+                int limit = live ? target.session().getInventory().getMaxStackSize() : 64;
+                int accepted = fillStorage(revised, item, Math.min(limit, item.getMaxStackSize()));
+                if (accepted == 0) {
+                    return CompletableFuture.completedFuture(new GiveResult(0, EditResult.UNCHANGED));
+                }
+                var changes = List.of(new InventoryProfileChange(target.owner(), Sharables.INVENTORY, original, revised));
+                var liveOwners = live ? Map.<Sharable<?>, ProfileKey>of(Sharables.INVENTORY, target.liveOwner())
+                        : Map.<Sharable<?>, ProfileKey>of();
+                return commitChanges(player.getUniqueId(), target.session(), target.active(), liveOwners, changes)
+                        .thenApply(result -> new GiveResult(accepted, result));
+            })).thenCompose(future -> future);
+        }).thenCompose(future -> future);
+    }
+
+    private GiveTarget giveTarget(OfflinePlayer target, String world, ProfileType type) {
+        var current = Bukkit.getPlayer(target.getUniqueId());
+        if (current != null && (!current.isOnline() || !checkpoints.isActiveSession(current)
+                || transitions.isTransitioning(current))) {
+            throw InventoryProfileChange.conflict();
+        }
+        if (checkpoints.hasQuitCustody(target.getUniqueId()) || checkpoints.hasInventoryEdit(target.getUniqueId())) {
+            throw InventoryProfileChange.conflict();
+        }
+        var owner = layout(ownership.policy(), target, knownWorld(world).orElse(world), type).owners().get(Sharables.INVENTORY);
+        if (owner == null) {
+            throw new InventoryProfileChange.Refused("The requested inventory has no configured owner.");
+        }
+        return new GiveTarget(owner, current, current == null ? null : checkpoints.activeOwner(current), physicalOwner(current),
+                current == null ? null : liveRoutes(current).get(Sharables.INVENTORY));
+    }
+
+    private static int fillStorage(ItemStack[] slots, ItemStack item, int limit) {
+        int remaining = item.getAmount();
+        for (var stack : slots) {
+            if (remaining == 0) break;
+            if (stack != null && stack.isSimilar(item)) {
+                int added = Math.min(remaining, Math.max(0, limit - stack.getAmount()));
+                stack.setAmount(stack.getAmount() + added);
+                remaining -= added;
             }
         }
-        return null;
-    }
-
-    /**
-     * Helper method to safely read a sharable value, returning a default if disabled or not found.
-     * @param sharable The Sharable to read.
-     * @param targetPlayer The OfflinePlayer.
-     * @param worldName The world name.
-     * @param profileType The profile type.
-     * @param <T> The type of the sharable value.
-     * @return The sharable value or the default value.
-     */
-    private <T> T getSharableValue(@NotNull Sharable<T> sharable,
-                                            @NotNull OfflinePlayer targetPlayer,
-                                            @NotNull String worldName,
-                                            @NotNull ProfileType profileType) {
-        try {
-            T value = SingleShareReader.of(inventories, targetPlayer, worldName, profileType, sharable).read().join();
-            return value;
-        } catch (CompletionException e) {
-            Logging.warning("Failed to read sharable '" + sharable.getNames()[0] + "' for player " + targetPlayer.getName() + " in world " + worldName + ": " + e.getCause().getMessage());
-            return null;
+        for (int slot = 0; slot < slots.length && remaining > 0; slot++) {
+            if (slots[slot] == null) {
+                int added = Math.min(remaining, limit);
+                slots[slot] = item.clone();
+                slots[slot].setAmount(added);
+                remaining -= added;
+            }
         }
+        return item.getAmount() - remaining;
     }
 
-    /**
-     * Asynchronously saves a player's inventory data to their Multiverse-Inventories profile.
-     * If the player is online and in the target world, their live inventory is also updated.
-     *
-     * @param targetPlayer The OfflinePlayer whose inventory data to save.
-     * @param worldName The name of the world the inventory belongs to.
-     * @param profileType The ProfileType (e.g., SURVIVAL) associated with this inventory data.
-     * @param newContents The new main inventory contents (slots 0-35).
-     * @param newArmor The new armor contents (helmet, chestplate, leggings, boots).
-     * @param newOffHand The new off-hand item.
-     * @return A CompletableFuture that completes when saving is done, or an exception occurs.
-     *
-     * @since 5.2
-     */
+    public CompletableFuture<EditResult> commit(Player editor, InventorySnapshot snapshot, InventorySlots original,
+                                                InventorySlots revised) {
+        return onServer(() -> {
+            if (!InventoryCommands.canUse(editor, InventoryCommands.MODIFY_PERMISSION)) {
+                throw new InventoryProfileChange.Refused("You no longer have permission to modify this inventory.");
+            }
+            return commit(snapshot, original, revised);
+        }).thenCompose(future -> future);
+    }
+
+    private CompletableFuture<EditResult> commit(InventorySnapshot snapshot, InventorySlots original,
+                                                 InventorySlots revised) {
+        var changed = original.changes(revised, snapshot.owners());
+        if (changed.isEmpty()) {
+            return CompletableFuture.completedFuture(EditResult.UNCHANGED);
+        }
+        var target = Bukkit.getOfflinePlayer(snapshot.target());
+        if (!isCurrent(snapshot, target) || checkpoints.hasInventoryEdit(snapshot.target())
+                || checkpoints.hasQuitCustody(snapshot.target())) {
+            throw InventoryProfileChange.conflict();
+        }
+        return commitChanges(snapshot.target(), snapshot.session(), snapshot.active(), snapshot.liveOwners(), changed);
+    }
+
+    private CompletableFuture<EditResult> commitChanges(UUID target, Player online, PlayerInventoryCheckpoints.Owner active,
+                                                        Map<Sharable<?>, ProfileKey> liveOwners,
+                                                        List<InventoryProfileChange> changed) {
+        if (online != null) {
+            if (!checkpoints.isActiveSession(online)) {
+                throw InventoryProfileChange.conflict();
+            }
+            var live = changed.stream().filter(change -> change.owner().equals(liveOwners.get(change.share())))
+                    .toList();
+            if (!live.isEmpty()) {
+                if (live.size() != changed.size()) {
+                    throw new InventoryProfileChange.Refused("Live and stored moves must be saved separately.");
+                }
+                if (online.isDead() || !online.getItemOnCursor().isEmpty()) {
+                    throw InventoryProfileChange.conflict();
+                }
+                var retained = live.stream().map(change -> InventorySlots.read(online, change.share())).toList();
+                var replacements = new ArrayList<>();
+                for (int index = 0; index < live.size(); index++) {
+                    replacements.add(live.get(index).merge(retained.get(index)));
+                }
+                history.capture(online, HistoryTrigger.ADMIN_EDIT);
+                int index = 0;
+                try {
+                    for (; index < live.size(); index++) {
+                        InventorySlots.write(online, live.get(index).share(), replacements.get(index));
+                    }
+                } catch (RuntimeException failure) {
+                    for (; index >= 0; index--) {
+                        try {
+                            InventorySlots.write(online, live.get(index).share(), retained.get(index));
+                        } catch (RuntimeException rollback) {
+                            failure.addSuppressed(rollback);
+                        }
+                    }
+                    throw failure;
+                }
+                online.updateInventory();
+                return CompletableFuture.completedFuture(checkpoints.saveInventoryEdit(online)
+                        ? EditResult.APPLIED_LIVE : EditResult.LIVE_SAVE_DEFERRED);
+            }
+            var policy = ownership.policy();
+            var writes = new HashSet<ProfileKey>();
+            policy.profiles(online, active.world(), policy.settings().type(active.mode()), true)
+                    .forEach(route -> writes.add(route.getProfileKey()));
+            checkpoints.savedInventoryOwners(online).ifPresent(saved ->
+                    saved.writes().values().forEach(writes::addAll));
+            if (changed.stream().anyMatch(change -> writes.contains(change.owner()))) {
+                throw InventoryProfileChange.conflict();
+            }
+        }
+        var key = GlobalProfileKey.of(target, changed.getFirst().owner().getPlayerName());
+        var write = source.modifyGlobalProfile(key, global -> {
+            if (online == null) {
+                global.addInventoryReloads(changed);
+            }
+        }, changed);
+        checkpoints.trackInventoryEdit(target, write);
+        return write.thenApply(ignored -> online == null ? EditResult.SAVED_FOR_LOGIN : EditResult.SAVED);
+    }
+
+    /** Compatibility entry point for a caller supplying a complete replacement. */
     @ApiStatus.AvailableSince("5.2")
-    public CompletableFuture<Void> savePlayerInventoryData(
-            @NotNull OfflinePlayer targetPlayer,
-            @NotNull String worldName,
-            @NotNull ProfileType profileType,
-            @NotNull ItemStack[] newContents,
-            @NotNull ItemStack[] newArmor,
-            @Nullable ItemStack newOffHand
-    ) {
-        // Save the updated inventory, armor, and off-hand contents asynchronously
-        CompletableFuture<Void> saveFuture = writeInventoryDataToProfile(
-                targetPlayer,
-                worldName,
-                profileType,
-                newContents,
-                newArmor,
-                newOffHand
-        );
-
-        return saveFuture.thenRun(() -> {
-            Logging.info("Inventory for player " + targetPlayer.getName() + " in world " + worldName + " has been modified and saved.");
-            updateOnlinePlayerInventoryData(targetPlayer, worldName, newContents, newArmor, newOffHand);
-        }).exceptionally(throwable -> {
-            Logging.severe("Failed to save inventory for " + targetPlayer.getName() + " in world " + worldName + ": " + throwable.getMessage());
-            throwable.printStackTrace();
-            return null;
-        });
+    public CompletableFuture<Void> savePlayerInventoryData(@NotNull OfflinePlayer target, @NotNull String world,
+            @NotNull ProfileType type, @NotNull ItemStack[] contents, @NotNull ItemStack[] armor, @Nullable ItemStack offHand) {
+        var replacement = new InventorySlots(contents, armor, offHand);
+        return load(target, world, type).thenCompose(snapshot -> onServer(() ->
+                commit(snapshot, InventorySlots.of(snapshot.data()), replacement))).thenCompose(future -> future)
+                .thenApply(ignored -> null);
     }
 
-    private void updateOnlinePlayerInventoryData(
-            OfflinePlayer targetPlayer,
-            String worldName,
-            @NotNull ItemStack[] newContents,
-            @NotNull ItemStack[] newArmor,
-            ItemStack newOffHand
-    ) {
-        // If the target player is online, update their live inventory
-        if (!targetPlayer.isOnline()) {
-            // force appy inv data on join
-            profileDataSource.getGlobalProfile(GlobalProfileKey.of(targetPlayer))
-                    .thenAccept(globalProfile -> globalProfile.setLoadOnLogin(true));
-            return;
-        }
-
-        Player onlinePlayer = targetPlayer.getPlayer();
-        if (onlinePlayer == null) {
-            // this should never happen as we already check if player is online
-            return;
-        }
-
-        // Check if the online player is in the world whose inventory was modified
-        // This is important to avoid overwriting their current inventory if they are in a different world
-        if (!onlinePlayer.getWorld().getName().equalsIgnoreCase(worldName)) {
-            Logging.info("Player " + onlinePlayer.getName() + " is online but in a different world (" + onlinePlayer.getWorld().getName() + "), not updating live inventory.");
-            return;
-        }
-
-        // Run Bukkit API calls on the main thread
-        Bukkit.getScheduler().runTask(inventories, () -> {
-            if (!onlinePlayer.isOnline() || !onlinePlayer.getWorld().getName().equalsIgnoreCase(worldName)) {
-                return;
+    private <T> CompletableFuture<T> onServer(Supplier<T> action) {
+        var result = new CompletableFuture<T>();
+        Runnable task = () -> {
+            try {
+                result.complete(action.get());
+            } catch (RuntimeException error) {
+                result.completeExceptionally(error);
             }
-            inventories.getServiceLocator().getService(InventoryHistory.class).capture(onlinePlayer, HistoryTrigger.ADMIN_EDIT);
-            onlinePlayer.getInventory().setContents(newContents);
-            onlinePlayer.getInventory().setArmorContents(newArmor);
-            onlinePlayer.getInventory().setItemInOffHand(newOffHand);
-            onlinePlayer.updateInventory(); // Ensure client sees changes
-            Logging.info("Updated live inventory for online player " + onlinePlayer.getName() + " in world " + worldName);
-        });
-    }
-
-    private CompletableFuture<Void> writeInventoryDataToProfile(
-            @NotNull OfflinePlayer targetPlayer,
-            @NotNull String worldName,
-            @NotNull ProfileType profileType,
-            @NotNull ItemStack[] newContents,
-            @NotNull ItemStack[] newArmor,
-            @Nullable ItemStack newOffHand
-    ) {
-        // Save the updated inventory, armor, and off-hand contents asynchronously
-        return CompletableFuture.allOf(
-                SingleShareWriter.of(inventories, targetPlayer, worldName, profileType, Sharables.INVENTORY)
-                        .write(newContents, true) // true to update if player is online
-                        .thenRun(() -> Logging.fine("Saved inventory for " + targetPlayer.getName() + " in " + worldName)),
-                SingleShareWriter.of(inventories, targetPlayer, worldName, profileType, Sharables.ARMOR)
-                        .write(newArmor, true)
-                        .thenRun(() -> Logging.fine("Saved armor for " + targetPlayer.getName() + " in " + worldName)),
-                SingleShareWriter.of(inventories, targetPlayer, worldName, profileType, Sharables.OFF_HAND)
-                        .write(newOffHand, true)
-                        .thenRun(() -> Logging.fine("Saved off-hand for " + targetPlayer.getName() + " in " + worldName))
-        );
+        };
+        try {
+            if (Bukkit.isPrimaryThread()) {
+                task.run();
+            } else {
+                Bukkit.getScheduler().runTask(plugin, task);
+            }
+        } catch (RuntimeException error) {
+            result.completeExceptionally(error);
+        }
+        return result;
     }
 }

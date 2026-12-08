@@ -67,6 +67,10 @@ public final class PlayerNamesMapper {
     }
 
     synchronized CompletableFuture<Void> saveObservedNames() {
+        return saveObservedNames(false);
+    }
+
+    private CompletableFuture<Void> saveObservedNames(boolean bulkEdit) {
         if (!loaded) {
             return CompletableFuture.failedFuture(new IllegalStateException("Player names mapper has not been loaded yet."));
         }
@@ -75,7 +79,10 @@ public final class PlayerNamesMapper {
             Map<UUID, String> snapshot = new HashMap<>();
             byId.forEach((id, key) -> snapshot.put(id, key.getPlayerName()));
             dirty = false;
-            pendingSave = storage.writePlayerNames(Map.copyOf(snapshot)).whenComplete((ignored, failure) -> {
+            var saved = bulkEdit && storage instanceof MariaDbLiveStorage mariaDb
+                    ? mariaDb.publish(() -> storage.writePlayerNames(Map.copyOf(snapshot)))
+                    : storage.writePlayerNames(Map.copyOf(snapshot));
+            pendingSave = saved.whenComplete((ignored, failure) -> {
                 if (failure != null) {
                     synchronized (this) {
                         dirty = true;
@@ -87,16 +94,24 @@ public final class PlayerNamesMapper {
     }
 
     synchronized CompletableFuture<Void> remember(UUID uuid, String name) {
+        return remember(uuid, name, false);
+    }
+
+    synchronized CompletableFuture<Void> remember(UUID uuid, String name, boolean bulkEdit) {
         observeFirstName(uuid, name);
-        return saveObservedNames();
+        return saveObservedNames(bulkEdit);
     }
 
     synchronized CompletableFuture<Void> saveChangedName(UUID uuid, String previousName, String name) {
+        return saveChangedName(uuid, previousName, name, false);
+    }
+
+    synchronized CompletableFuture<Void> saveChangedName(UUID uuid, String previousName, String name, boolean bulkEdit) {
         var current = byId.get(uuid);
         if (current == null || current.getPlayerName().equals(previousName)) {
             observeName(uuid, name);
         }
-        return saveObservedNames();
+        return saveObservedNames(bulkEdit);
     }
 
     synchronized void observeFirstName(UUID uuid, String name) {

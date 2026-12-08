@@ -1,5 +1,6 @@
 package org.mvplugins.multiverse.inventories.internal.config.handle;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,9 +31,14 @@ public abstract class BaseConfigurationHandle<C extends ConfigurationSection> {
     protected final @Nullable Logger logger;
     protected final @NotNull NodeGroup nodes;
     protected final @Nullable ConfigMigrator migrator;
-    protected final @NotNull Map<ValueNode, Object> nodeValueMap;
+    protected volatile @NotNull Map<ValueNode, Object> nodeValueMap;
 
     protected C config;
+    private java.util.function.BiConsumer<ValueNode<?>, Object> beforeSet = (node, value) -> {};
+
+    public void beforeSet(java.util.function.BiConsumer<ValueNode<?>, Object> check) {
+        this.beforeSet = check;
+    }
 
     protected BaseConfigurationHandle(
             @Nullable Logger logger,
@@ -156,9 +162,13 @@ public abstract class BaseConfigurationHandle<C extends ConfigurationSection> {
      * @return Empty try if the value was set, try containing an error otherwise.
      */
     public <T> Try<Void> set(@NotNull ValueNode<T> node, T value) {
-        return node.validate(value).map(ignore -> {
+        T stored = value instanceof List<?> list ? (T) new ArrayList<>(list) : value;
+        return node.validate(stored).map(ignore -> {
             T oldValue = get(node);
-            nodeValueMap.put(node, value);
+            beforeSet.accept(node, stored);
+            var updated = new HashMap<>(nodeValueMap);
+            updated.put(node, stored);
+            nodeValueMap = updated;
             node.onSetValue(oldValue, get(node));
             return null;
         });
@@ -173,11 +183,10 @@ public abstract class BaseConfigurationHandle<C extends ConfigurationSection> {
      * @return Empty try if the item was added, try containing an error otherwise.
      */
     public <I> Try<Void> add(@NotNull ListValueNode<I> node, I itemValue) {
-        return node.validateItem(itemValue).map(ignore -> {
-            List<I> list = get(node);
+        return node.validateItem(itemValue).flatMap(ignore -> {
+            List<I> list = new ArrayList<>(get(node));
             list.add(itemValue);
-            node.onSetItemValue(null, itemValue);
-            return null;
+            return set(node, list);
         });
     }
 
@@ -190,13 +199,12 @@ public abstract class BaseConfigurationHandle<C extends ConfigurationSection> {
      * @return Empty try if the item was removed, try containing an error otherwise.
      */
     public <I> Try<Void> remove(@NotNull ListValueNode<I> node, I itemValue) {
-        return node.validateItem(itemValue).map(ignore -> {
-            List<I> list = get(node);
+        return node.validateItem(itemValue).flatMap(ignore -> {
+            List<I> list = new ArrayList<>(get(node));
             if (!list.remove(itemValue)) {
-                throw new IllegalArgumentException("Cannot remove item as it is already not in the list!");
+                return Try.failure(new IllegalArgumentException("Cannot remove item as it is already not in the list!"));
             }
-            node.onSetItemValue(itemValue, null);
-            return null;
+            return set(node, list);
         });
     }
 

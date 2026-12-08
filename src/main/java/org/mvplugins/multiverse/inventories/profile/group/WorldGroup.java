@@ -57,6 +57,20 @@ public final class WorldGroup {
         return this.name;
     }
 
+    WorldGroup copy() {
+        var copy = new WorldGroup(worldGroupManager, profileContainerStoreProvider, inventoriesConfig, name);
+        copy.configWorlds.addAll(configWorlds);
+        copy.shares.addAll(shares);
+        copy.disabledShares.addAll(disabledShares);
+        copy.gamemodeShares = gamemodeShares;
+        copy.spawnWorld = spawnWorld;
+        copy.spawnPriority = spawnPriority;
+        copy.matcherGroup = matcherGroup;
+        copy.applicableWorlds = new LinkedHashSet<>(applicableWorlds);
+        copy.applicableShares.addAll(applicableShares);
+        return copy;
+    }
+
     /** An absent override inherits the global list. An empty override separates every mode. */
     public java.util.Optional<java.util.List<String>> getGamemodeShares() {
         return java.util.Optional.ofNullable(gamemodeShares);
@@ -293,12 +307,17 @@ public final class WorldGroup {
     }
 
     public void recalculateApplicableShares() {
-        this.applicableShares = Sharables.fromShares(this.shares);
-        this.applicableShares.removeAll(this.disabledShares);
-        Shares disabledOptionalShares = Sharables.optionalOf();
-        disabledOptionalShares.removeAll(this.inventoriesConfig.getActiveOptionalShares());
-        this.applicableShares.removeAll(disabledOptionalShares);
+        this.applicableShares = applicableShares(inventoriesConfig.getActiveOptionalShares());
         Logging.finest("Applicable shares for " + this.getName() + ": " + this.applicableShares);
+    }
+
+    public Shares applicableShares(Shares activeOptionalShares) {
+        Shares applicable = Sharables.fromShares(shares);
+        applicable.removeAll(disabledShares);
+        Shares disabledOptionalShares = Sharables.optionalOf();
+        disabledOptionalShares.removeAll(activeOptionalShares);
+        applicable.removeAll(disabledOptionalShares);
+        return applicable;
     }
 
     /**
@@ -347,6 +366,16 @@ public final class WorldGroup {
      */
     public ProfileContainer getGroupProfileContainer() {
         return profileContainerStoreProvider.getStore(ContainerType.GROUP).getContainer(getName());
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        return other instanceof WorldGroup group && name.equals(group.name) && worldGroupManager == group.worldGroupManager;
+    }
+
+    @Override
+    public int hashCode() {
+        return name.hashCode();
     }
 
     @Override

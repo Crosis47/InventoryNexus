@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class PlayerShareHandlingState {
 
     private final Map<UUID, AffectedProfiles> playerAffectedProfiles;
+    private final Map<UUID, Integer> transitions = new ConcurrentHashMap<>();
 
     @Inject
     PlayerShareHandlingState() {
@@ -35,6 +36,18 @@ public final class PlayerShareHandlingState {
 
     void removePlayerAffectedProfiles(Player player) {
         this.playerAffectedProfiles.remove(player.getUniqueId());
+    }
+
+    void beginTransition(Player player) {
+        transitions.merge(player.getUniqueId(), 1, Integer::sum);
+    }
+
+    void endTransition(Player player) {
+        transitions.computeIfPresent(player.getUniqueId(), (id, count) -> count == 1 ? null : count - 1);
+    }
+
+    public boolean isTransitioning(Player player) {
+        return transitions.containsKey(player.getUniqueId());
     }
 
     /**

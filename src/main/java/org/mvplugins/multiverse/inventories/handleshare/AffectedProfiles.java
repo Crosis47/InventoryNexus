@@ -38,6 +38,12 @@ public final class AffectedProfiles {
         addProfile(readProfiles, profileKey, shares, true);
     }
 
+    void addResolvedProfiles(List<PersistingProfile> profiles, boolean reading) {
+        for (var profile : profiles) {
+            addResolvedProfile(reading ? readProfiles : writeProfiles, profile.getProfileKey(), profile.getShares(), reading);
+        }
+    }
+
     private void addProfile(List<PersistingProfile> profiles, ProfileKey key, Shares shares, boolean reading) {
         Shares common = ownership.sharedInAllModes(key);
         common.retainAll(shares);

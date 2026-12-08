@@ -5,7 +5,7 @@ import java.sql.SQLException;
 /** Schema initialization is explicit. Ordinary opens verify the version and never create tables. */
 final class MariaDbSchema {
 
-    static final int VERSION = 1;
+    static final int VERSION = 2;
 
     final String profiles;
     final String globals;
@@ -53,8 +53,12 @@ final class MariaDbSchema {
         }
         if (version(queries) == 0) {
             createV1(queries);
+            queries.execute("UPDATE " + versions + " SET version = 1 WHERE singleton = 1 AND version = 0");
+        }
+        if (version(queries) == 1) {
+            queries.execute("ALTER TABLE " + globals + " ADD COLUMN IF NOT EXISTS inventory_reloads LONGTEXT NOT NULL DEFAULT ''");
             verifyTables(queries);
-            queries.execute("UPDATE " + versions + " SET version = ? WHERE singleton = 1 AND version = 0", VERSION);
+            queries.execute("UPDATE " + versions + " SET version = ? WHERE singleton = 1 AND version = 1", VERSION);
         }
         verify(queries);
     }
@@ -64,6 +68,7 @@ final class MariaDbSchema {
         if (version != VERSION) {
             throw new IllegalStateException(version <= 0
                     ? "The InventoryNexus MariaDB schema has not been initialized"
+                    : version == 1 ? "Stop InventoryNexus, back up MariaDB, then start once with storage.mariadb.setup: initialize"
                     : "Unsupported InventoryNexus MariaDB schema version " + version);
         }
         verifyTables(queries);
@@ -91,7 +96,7 @@ final class MariaDbSchema {
         }
         queries.read("SELECT player_uuid, scope_type, scope_name, profile_type, payload FROM " + profiles + " LIMIT 0",
                 result -> Boolean.TRUE);
-        queries.read("SELECT player_uuid, last_known_name, last_world, load_on_login FROM " + globals + " LIMIT 0",
+        queries.read("SELECT player_uuid, last_known_name, last_world, load_on_login, inventory_reloads FROM " + globals + " LIMIT 0",
                 result -> Boolean.TRUE);
         queries.read("SELECT player_uuid, player_name, normalized_name FROM " + names + " LIMIT 0",
                 result -> Boolean.TRUE);

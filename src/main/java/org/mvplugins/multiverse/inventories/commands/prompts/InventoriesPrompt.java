@@ -10,6 +10,7 @@ import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.bukkit.conversations.ConversationContext;
 import org.bukkit.conversations.Prompt;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
+import org.mvplugins.multiverse.inventories.profile.group.GroupPolicyException;
 
 abstract class InventoriesPrompt implements Prompt {
 
@@ -26,6 +27,16 @@ abstract class InventoriesPrompt implements Prompt {
     }
 
     abstract Message getPromptMessage(@NotNull ConversationContext conversationContext);
+
+    protected boolean editGroup(Runnable edit) {
+        try {
+            edit.run();
+            return true;
+        } catch (GroupPolicyException rejected) {
+            issuer.sendError(rejected.getMessage());
+            return false;
+        }
+    }
 
     @NotNull
     @Override
