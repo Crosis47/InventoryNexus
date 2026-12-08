@@ -76,13 +76,22 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
 
     @Override
     public synchronized CompletableFuture<Void> writeProfile(PlayerProfile snapshot) {
+        return writeProfiles(List.of(snapshot));
+    }
+
+    @Override
+    public synchronized CompletableFuture<Void> writeProfiles(List<PlayerProfile> snapshots) {
         return complete(() -> {
-            var key = key(ProfileKey.fromPlayerProfile(snapshot));
-            var payload = profiles.get(key);
-            var values = PlayerProfileJsonSerializer.serialize(snapshot,
-                    payload == null ? Map.of() : PlayerProfileJsonSerializer.decodeRecord(payload));
-            replaceProfiles(List.of(new DatabaseState.ProfileEdit(key,
-                    values.isEmpty() ? null : PlayerProfileJsonSerializer.encodeRecord(values))));
+            checkHealthy();
+            var edits = snapshots.stream().map(snapshot -> {
+                var key = key(ProfileKey.fromPlayerProfile(snapshot));
+                var payload = profiles.get(key);
+                var values = PlayerProfileJsonSerializer.serialize(snapshot,
+                        payload == null ? Map.of() : PlayerProfileJsonSerializer.decodeRecord(payload));
+                return new DatabaseState.ProfileEdit(key,
+                        values.isEmpty() ? null : PlayerProfileJsonSerializer.encodeRecord(values));
+            }).toList();
+            replaceProfiles(edits);
             return null;
         });
     }

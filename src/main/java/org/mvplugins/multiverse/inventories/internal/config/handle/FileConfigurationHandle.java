@@ -41,17 +41,26 @@ public abstract class FileConfigurationHandle<C extends FileConfiguration> exten
      */
     @Override
     public Try<Void> load() {
-        return tryLoadConfigFile().andThenTry(() -> {
+        return load(true);
+    }
+
+    /** Loads the file without replacing an invalid configuration with defaults. */
+    public Try<Void> loadStrict() {
+        return load(false);
+    }
+
+    private Try<Void> load(boolean recoverInvalidFile) {
+        var loaded = Try.run(() -> {
+            createConfigFile().get();
+            loadConfigObject();
+        });
+        if (recoverInvalidFile) {
+            loaded = loaded.recoverWith(this::handleLoadConfigFailure);
+        }
+        return loaded.andThenTry(() -> {
             migrateConfig();
             setUpNodes();
         });
-    }
-
-    private Try<Void> tryLoadConfigFile() {
-        return Try.run(() -> {
-            createConfigFile();
-            loadConfigObject();
-        }).fold(this::handleLoadConfigFailure, Try::success);
     }
 
     private @NotNull Try<Void> handleLoadConfigFailure(Throwable throwable) {

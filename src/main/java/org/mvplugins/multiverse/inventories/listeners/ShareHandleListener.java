@@ -13,8 +13,8 @@ import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
 import org.mvplugins.multiverse.inventories.history.InventoryHistory;
 import org.mvplugins.multiverse.inventories.handleshare.GameModeShareHandler;
 import org.mvplugins.multiverse.inventories.handleshare.ProfileOwnership;
-import org.mvplugins.multiverse.inventories.handleshare.ProfileLoadException;
 import org.mvplugins.multiverse.inventories.handleshare.ReadOnlyShareHandler;
+import org.mvplugins.multiverse.inventories.handleshare.ShareTransitionOutcome;
 import org.mvplugins.multiverse.inventories.handleshare.SingleShareWriter;
 import org.mvplugins.multiverse.inventories.handleshare.WorldChangeShareHandler;
 import org.mvplugins.multiverse.inventories.handleshare.WriteOnlyShareHandler;
@@ -85,6 +85,8 @@ final class ShareHandleListener implements MVInvListener {
     private final InventoryHistory history;
     private final Map<UUID, WorldAndMode> currentProfiles = new HashMap<>();
     private final Set<UUID> failedLoads = new HashSet<>();
+    private final Set<UUID> coordinatingWorldMode = new HashSet<>();
+    private final Set<UUID> pendingRespawns = new HashSet<>();
     private static final String LOAD_FAILED = "InventoryNexus could not load your profile. Contact a server administrator.";
 
 
@@ -119,6 +121,10 @@ final class ShareHandleListener implements MVInvListener {
         Logging.finer("Loading global profile for Player{name:'%s', uuid:'%s'}.",
                 event.getName(), event.getUniqueId());
         try {
+            var pendingQuit = checkpoints.pendingQuit(event.getUniqueId());
+            if (pendingQuit != null) {
+                FutureNow.get(pendingQuit);
+            }
             inventories.getStorageRuntime().checkLogin(event.getUniqueId());
             verifyCorrectPlayerName(event.getUniqueId(), event.getName());
         } catch (RuntimeException failure) {
@@ -147,27 +153,37 @@ final class ShareHandleListener implements MVInvListener {
     @EventMethod
     void playerJoin(final PlayerJoinEvent event) {
         final Player player = event.getPlayer();
-        currentProfiles.put(player.getUniqueId(), new WorldAndMode(player.getWorld().getName(), player.getGameMode()));
         try {
             inventories.getStorageRuntime().checkHealthy();
+            var pendingQuit = checkpoints.pendingQuit(player.getUniqueId());
+            if (pendingQuit != null) {
+                FutureNow.before(pendingQuit, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(25));
+            }
             // The name can change between pre-login and join.
             verifyCorrectPlayerName(player.getUniqueId(), player.getName());
             GlobalProfile globalProfile = FutureNow.get(profileDataSource.getGlobalProfile(GlobalProfileKey.of(player)));
-            if (globalProfile.shouldLoadOnLogin()) {
-                new ReadOnlyShareHandler(inventories, player).handleSharing();
+            String world = player.getWorld().getName();
+            var source = checkpoints.savedOwner(player).orElseGet(() -> new PlayerInventoryCheckpoints.Owner(
+                    Strings.isNullOrEmpty(globalProfile.getLastWorld()) ? world : globalProfile.getLastWorld(),
+                    player.getGameMode()));
+            boolean pendingLoad = globalProfile.shouldLoadOnLogin();
+            var outcome = pendingLoad
+                    ? new ReadOnlyShareHandler(inventories, player).handleSharingWithOutcome().join()
+                    : reconcileSavedOwner(player, source);
+            if (outcome == ShareTransitionOutcome.VETOED || (pendingLoad && outcome == ShareTransitionOutcome.UNCHANGED)) {
+                currentProfiles.put(player.getUniqueId(), new WorldAndMode(source.world(), source.mode()));
+                checkpoints.retainOwner(player, source);
             } else {
-                var owner = checkpoints.savedOwner(player);
-                if (owner.isPresent()) {
-                    reconcileSavedOwner(player, owner.get());
-                } else {
-                    verifyCorrectWorld(player, player.getWorld().getName(), globalProfile);
+                recordOwner(player, world, player.getGameMode());
+                // The pending load remains replayable if native player data was not saved.
+                boolean clearPendingLoad = pendingLoad && checkpoints.saveAppliedProfile(player);
+                globalProfile.setLastKnownName(player.getName());
+                globalProfile.setLastWorld(world);
+                if (clearPendingLoad) {
+                    globalProfile.setLoadOnLogin(false);
                 }
+                reportWrite(profileDataSource.updateGlobalProfile(globalProfile), player.getName());
             }
-            globalProfile.setLastKnownName(player.getName());
-            globalProfile.setLoadOnLogin(false);
-            globalProfile.setLastWorld(player.getWorld().getName());
-            reportWrite(profileDataSource.updateGlobalProfile(globalProfile), player.getName());
-            checkpoints.profileApplied(player, player.getWorld().getName(), player.getGameMode());
             history.joined(player);
         } catch (RuntimeException failure) {
             disconnectAfterReadFailure(player, failure);
@@ -214,11 +230,11 @@ final class ShareHandleListener implements MVInvListener {
     @EventMethod
     void playerQuit(final PlayerQuitEvent event) {
         final Player player = event.getPlayer();
-        final String world = player.getWorld().getName();
         currentProfiles.remove(player.getUniqueId());
-        checkpoints.forget(player);
+        pendingRespawns.remove(player.getUniqueId());
 
         if (failedLoads.remove(player.getUniqueId())) {
+            checkpoints.forget(player);
             history.left(player);
             return;
         }
@@ -226,43 +242,31 @@ final class ShareHandleListener implements MVInvListener {
         history.capture(player, HistoryTrigger.DISCONNECT);
         history.left(player);
 
-        // Record where the player left before capturing and persisting the active profile.
-        FutureNow.get(SingleShareWriter.of(inventories, player, Sharables.LAST_LOCATION)
-                .write(player.getLocation().clone(), false));
-        reportWrite(new WriteOnlyShareHandler(inventories, player).handleSharing(), player.getName());
-        reportWrite(profileDataSource.modifyGlobalProfile(GlobalProfileKey.of(player), profile -> {
-            profile.setLastWorld(world);
-            if (config.getApplyPlayerdataOnJoin()) {
-                profile.setLoadOnLogin(true);
-            }
-        }), player.getName());
-    }
-
-    private void verifyCorrectWorld(Player player, String world, GlobalProfile globalProfile) {
-        if (Strings.isNullOrEmpty(globalProfile.getLastWorld())) {
-            globalProfile.setLastWorld(world);
-        } else {
-            if (!world.equals(globalProfile.getLastWorld())) {
-                Logging.fine("Player did not spawn in the world they were last reported to be in!");
-                new WorldChangeShareHandler(this.inventories, player,
-                        globalProfile.getLastWorld(), world).handleSharing();
-                globalProfile.setLastWorld(world);
-            }
+        try {
+            var write = WriteOnlyShareHandler.saveActiveProfile(inventories, player);
+            checkpoints.trackQuit(player.getUniqueId(), write);
+            reportWrite(write, player.getName());
+        } catch (RuntimeException failure) {
+            reportWrite(CompletableFuture.failedFuture(failure), player.getName());
+        } finally {
+            checkpoints.forget(player);
         }
     }
 
-    private void reconcileSavedOwner(Player player, PlayerInventoryCheckpoints.Owner owner) {
+    private ShareTransitionOutcome reconcileSavedOwner(Player player, PlayerInventoryCheckpoints.Owner owner) {
         String world = player.getWorld().getName();
         boolean separateModes = config.getEnableGamemodeShareHandling();
         if (!owner.world().equals(world)) {
             var toType = ProfileTypes.forPlayer(player);
             var fromType = separateModes ? ProfileTypes.forGameMode(owner.mode()) : toType;
-            reportWrite(new WorldChangeShareHandler(inventories, player, owner.world(), world, fromType, toType, owner.mode().name())
-                    .handleSharing(), player.getName());
-        } else if (separateModes && owner.mode() != player.getGameMode()) {
-            reportWrite(new GameModeShareHandler(inventories, player, owner.mode(), player.getGameMode())
-                    .handleSharing(), player.getName());
+            return new WorldChangeShareHandler(inventories, player, owner.world(), world, fromType, toType, owner.mode().name())
+                    .handleSharingWithOutcome().join();
         }
+        if (separateModes && owner.mode() != player.getGameMode()) {
+            return new GameModeShareHandler(inventories, player, owner.mode(), player.getGameMode())
+                    .handleSharingWithOutcome().join();
+        }
+        return ShareTransitionOutcome.UNCHANGED;
     }
 
     /**
@@ -279,28 +283,35 @@ final class ShareHandleListener implements MVInvListener {
         Player player = event.getPlayer();
         String world = player.getWorld().getName();
         WorldAndMode previous = currentProfiles.get(player.getUniqueId());
-        if (previous == null || !previous.world().equals(world)) {
+        if (previous == null || coordinatingWorldMode.contains(player.getUniqueId())) {
             // Join and world-change handlers apply the destination profile once the mode is set.
             return;
         }
         try {
             if (config.getEnableGamemodeShareHandling()) {
-                inventories.getStorageRuntime().checkHealthy();
-                FutureNow.get(SingleShareWriter.of(inventories, player, Sharables.LAST_LOCATION)
-                        .writeModeDeparture(player.getLocation().clone()));
-                reportWrite(new GameModeShareHandler(inventories, player, player.getGameMode(), event.getNewGameMode())
-                        .handleSharing(), player.getName());
+                if (!previous.world().equals(world)) {
+                    // The live inventory still belongs to the source of a vetoed world change.
+                    return;
+                }
+                if (previous.mode() != event.getNewGameMode()) {
+                    recordLastLocation(player, () -> SingleShareWriter.of(inventories, player, world,
+                            ProfileTypes.forGameMode(previous.mode()), Sharables.LAST_LOCATION)
+                            .writeModeDeparture(player.getLocation().clone()));
+                    if (new GameModeShareHandler(inventories, player, previous.mode(), event.getNewGameMode())
+                            .handleSharingWithOutcome().join() == ShareTransitionOutcome.VETOED) {
+                        return;
+                    }
+                }
             } else {
                 history.capture(player, HistoryTrigger.GAME_MODE_CHANGE);
             }
-            currentProfiles.put(player.getUniqueId(), new WorldAndMode(world, event.getNewGameMode()));
         } catch (RuntimeException failure) {
             event.setCancelled(true);
             player.sendMessage(LOAD_FAILED);
             inventories.getLogger().log(Level.SEVERE, "Game-mode profile load failed for " + player.getName(), failure);
             return;
         }
-        checkpoints.profileApplied(player, world, event.getNewGameMode());
+        recordOwner(player, world, event.getNewGameMode());
     }
 
     /**
@@ -320,29 +331,55 @@ final class ShareHandleListener implements MVInvListener {
             Logging.fine("PlayerChangedWorldEvent fired when player travelling in same world.");
             return;
         }
-        if (config.getEnableGamemodeShareHandling() && currentProfiles.containsKey(player.getUniqueId())) {
-            inventories.enforceDestinationGameMode(player);
+        var uuid = player.getUniqueId();
+        pendingRespawns.remove(uuid);
+        var previous = currentProfiles.get(uuid);
+        if (config.getEnableGamemodeShareHandling() && previous != null) {
+            coordinatingWorldMode.add(uuid);
+            try {
+                inventories.enforceDestinationGameMode(player);
+            } finally {
+                coordinatingWorldMode.remove(uuid);
+            }
             if (!player.getWorld().equals(toWorld)) {
                 return;
             }
         }
-        var previous = currentProfiles.put(player.getUniqueId(), new WorldAndMode(toWorld.getName(), player.getGameMode()));
-        var toType = ProfileTypes.forPlayer(player);
-        var fromType = config.getEnableGamemodeShareHandling() && previous != null
-                && previous.world().equals(fromWorld.getName())
-                ? ProfileTypes.forGameMode(previous.mode()) : toType;
-        String fromMode = previous != null && previous.world().equals(fromWorld.getName())
-                ? previous.mode().name() : player.getGameMode().name();
+        var source = previous == null ? new WorldAndMode(fromWorld.getName(), player.getGameMode()) : previous;
+        changeWorldOwner(player, toWorld.getName(), source);
+    }
+
+    private void changeWorldOwner(Player player, String destination, WorldAndMode source) {
         try {
-            reportWrite(new WorldChangeShareHandler(inventories, player, fromWorld.getName(), toWorld.getName(), fromType, toType, fromMode)
-                    .handleSharing(), player.getName());
-        } catch (ProfileLoadException failure) {
+            if (reconcileSavedOwner(player, new PlayerInventoryCheckpoints.Owner(source.world(), source.mode()))
+                    == ShareTransitionOutcome.VETOED) {
+                return;
+            }
+        } catch (RuntimeException failure) {
             disconnectAfterReadFailure(player, failure);
             return;
         }
-        reportWrite(profileDataSource.modifyGlobalProfile(
-                GlobalProfileKey.of(player), profile -> profile.setLastWorld(toWorld.getName())), player.getName());
-        checkpoints.profileApplied(player, toWorld.getName(), player.getGameMode());
+        recordOwner(player, destination, player.getGameMode());
+        try {
+            reportWrite(profileDataSource.modifyGlobalProfile(
+                    GlobalProfileKey.of(player), profile -> profile.setLastWorld(destination)), player.getName());
+        } catch (RuntimeException failure) {
+            reportWrite(CompletableFuture.failedFuture(failure), player.getName());
+        }
+    }
+
+    private void recordOwner(Player player, String world, GameMode mode) {
+        currentProfiles.put(player.getUniqueId(), new WorldAndMode(world, mode));
+        checkpoints.profileApplied(player, world, mode);
+    }
+
+    private void recordLastLocation(Player player, java.util.function.Supplier<CompletableFuture<Void>> write) {
+        try {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(5);
+            FutureNow.before(write.get(), deadline);
+        } catch (RuntimeException failure) {
+            inventories.getLogger().log(Level.WARNING, "Could not record the last location for " + player.getName(), failure);
+        }
     }
 
     /**
@@ -368,8 +405,14 @@ final class ShareHandleListener implements MVInvListener {
             return;
         }
         if (!player.isDead() || !config.getResetLastLocationOnDeath()) {
-            SingleShareWriter.of(this.inventories, player, event.getFrom().getWorld().getName(),
-                    ProfileTypes.forPlayer(player), Sharables.LAST_LOCATION).write(event.getFrom().clone(), false).join();
+            var owner = currentProfiles.get(player.getUniqueId());
+            if (owner == null || owner.world().equals(event.getFrom().getWorld().getName())) {
+                var type = owner != null && config.getEnableGamemodeShareHandling()
+                        ? ProfileTypes.forGameMode(owner.mode()) : ProfileTypes.forPlayer(player);
+                recordLastLocation(player, () -> SingleShareWriter.of(this.inventories, player,
+                        event.getFrom().getWorld().getName(), type, Sharables.LAST_LOCATION)
+                        .write(event.getFrom().clone(), false));
+            }
         }
 
         // Possibly prevents item duping exploit
@@ -427,13 +470,17 @@ final class ShareHandleListener implements MVInvListener {
             return;
         }
         final Player player = event.getPlayer();
+        var uuid = player.getUniqueId();
+        pendingRespawns.add(uuid);
         Bukkit.getScheduler().runTaskLater(
                 inventories,
                 () -> {
-                    if (player.isOnline()) {
+                    if (pendingRespawns.remove(uuid) && player.isOnline()) {
                         String world = player.getWorld().getName();
-                        verifyCorrectWorld(player, world, FutureNow.get(profileDataSource.getGlobalProfile(GlobalProfileKey.of(player))));
-                        checkpoints.profileApplied(player, world, player.getGameMode());
+                        var source = currentProfiles.get(uuid);
+                        if (source != null && !source.world().equals(world)) {
+                            changeWorldOwner(player, world, source);
+                        }
                     }
                 },
                 2L);

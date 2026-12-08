@@ -16,6 +16,7 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes.CREATIVE
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes.SURVIVAL
 import org.mvplugins.multiverse.inventories.share.Sharables
 import java.sql.DriverManager
+import java.nio.file.Files
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CompletionException
@@ -35,6 +36,44 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         "in_test_${UUID.randomUUID().toString().take(8)}_", false, 2, 0, 1200, 2, 12, Duration.ofSeconds(8))
     private val first = GlobalProfileKey.of(UUID.randomUUID(), "StorageTest")
     private val second = GlobalProfileKey.of(UUID.randomUUID(), "Destination")
+
+    @Test
+    fun `multi owner acceptance consumes one slot and restart replays both rows`() {
+        val world = ProfileScope.of(WORLD, "batch-world", first).forProfileType(SURVIVAL)
+        val group = ProfileScope.of(GROUP, "batch-group", first).forProfileType(SURVIVAL)
+        val directory = multiverseInventories.dataFolder.toPath().resolve("batch-journal")
+        val journal = DatabaseJournal(directory)
+        val database = MariaDbProfileStorage.initialize(settings).join()
+        database.acquireWriterLease().join()
+        val edits = listOf(world, group).map { key ->
+            PlayerProfile.newProfile(key).apply { set(Sharables.HEALTH, 9.0) }
+        }
+        MariaDbLiveStorage(database, journal, 1, multiverseInventories.logger).use { live ->
+            Files.delete(directory)
+            assertFailsWith<CompletionException> { live.writeProfiles(edits).join() }
+            assertTrue(live.readProfile(world).join().isEmpty)
+            assertTrue(live.readProfile(group).join().isEmpty)
+            Files.createDirectory(directory)
+
+            sql().use { it.execute("""
+                CREATE TRIGGER ${settings.tablePrefix()}hold_batch BEFORE INSERT ON ${settings.tablePrefix()}profiles
+                FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'batch write failure'
+            """.trimIndent()) }
+            live.writeProfiles(edits).join()
+            assertEquals(2, DatabaseJournal.read(journal.entries().single()).profiles().size)
+            assertFailsWith<CompletionException> { live.writeProfiles(edits).join() }
+            assertEquals(9.0, live.readProfile(world).join().orElseThrow().get(Sharables.HEALTH))
+            assertEquals(9.0, live.readProfile(group).join().orElseThrow().get(Sharables.HEALTH))
+        }
+        sql().use { it.execute("DROP TRIGGER ${settings.tablePrefix()}hold_batch") }
+        val reopened = MariaDbProfileStorage.open(settings).join()
+        reopened.acquireWriterLease().join()
+        MariaDbLiveStorage(reopened, journal, 1, multiverseInventories.logger).use { live ->
+            assertTrue(journal.entries().isEmpty())
+            assertEquals(9.0, live.readProfile(world).join().orElseThrow().get(Sharables.HEALTH))
+            assertEquals(9.0, live.readProfile(group).join().orElseThrow().get(Sharables.HEALTH))
+        }
+    }
 
     @Test
     fun `ordinary open rejects an uninitialized or unsupported schema`() {

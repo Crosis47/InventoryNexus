@@ -2,8 +2,10 @@ package org.mvplugins.multiverse.inventories.profile;
 
 import org.bukkit.configuration.file.FileConfiguration;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
+import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.history.HistorySettings;
 import org.mvplugins.multiverse.inventories.history.HistoryStore;
+import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -13,6 +15,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -32,9 +35,18 @@ public final class StorageRuntime implements AutoCloseable {
     }
 
     public static boolean requiresProfileProtection(MultiverseInventories plugin, FileConfiguration config) {
-        return !"json".equalsIgnoreCase(config.getString("storage.type", "json"))
-                || config.getBoolean("history.enabled", false)
-                || Files.exists(plugin.getDataFolder().toPath().resolve(ACTIVE_MARKER));
+        if (config != null && requiresConfiguredProtection(config)) {
+            return true;
+        }
+        Path directory = plugin.getDataFolder().toPath();
+        return List.of(ACTIVE_MARKER, "mariadb-setup.id", "mariadb-journal", InventoriesConfig.CONFIG_FILENAME,
+                        "groups.yml", "playernames.json", "worlds", "groups", "players").stream()
+                .anyMatch(name -> !Files.notExists(directory.resolve(name)));
+    }
+
+    public static boolean requiresConfiguredProtection(FileConfiguration config) {
+        return !"json".equalsIgnoreCase(config.getString("storage.type", "json").trim())
+                || config.getBoolean("history.enabled", false);
     }
 
     public static StorageRuntime start(MultiverseInventories plugin, FileConfiguration config) {
@@ -75,6 +87,7 @@ public final class StorageRuntime implements AutoCloseable {
                                               MariaDbStorageSettings settings, String setup, HistorySettings historySettings) {
         URLClassLoader driver = null;
         MariaDbProfileStorage database = null;
+        MariaDbLiveStorage live = null;
         MariaDbInventoryHistory history = null;
         var thread = Thread.currentThread();
         var previousLoader = thread.getContextClassLoader();
@@ -104,7 +117,7 @@ public final class StorageRuntime implements AutoCloseable {
                 history.initialize().join();
             }
             var journal = new DatabaseJournal(directory.resolve("mariadb-journal").resolve(installation.toString()));
-            var live = new MariaDbLiveStorage(database, journal, settings.queueCapacity(), plugin.getLogger());
+            live = new MariaDbLiveStorage(database, journal, settings.queueCapacity(), plugin.getLogger());
             if (!activated) {
                 Files.move(pending, active, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
             }
@@ -122,9 +135,13 @@ public final class StorageRuntime implements AutoCloseable {
                 error.addSuppressed(closeError);
             }
             try {
-                if (database != null) {
+                if (live != null) {
+                    live.close();
+                } else if (database != null) {
                     database.close();
                 }
+            } catch (RuntimeException closeError) {
+                error.addSuppressed(closeError);
             } finally {
                 if (driver != null) {
                     try {
@@ -176,6 +193,11 @@ public final class StorageRuntime implements AutoCloseable {
 
     public boolean usesMariaDb() {
         return mariaDb != null;
+    }
+
+    /** Internal profile handoff used by the sharing handlers. */
+    public CompletableFuture<Void> saveOutgoingProfiles(ProfileDataSource source, List<PlayerProfile> snapshots) {
+        return ((CachedProfileDataSource) source).saveOutgoingProfiles(snapshots);
     }
 
     public Optional<HistoryStore> history() {

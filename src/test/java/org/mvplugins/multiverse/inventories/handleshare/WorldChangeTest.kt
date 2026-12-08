@@ -3,15 +3,51 @@ package org.mvplugins.multiverse.inventories.handleshare
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.event.EventHandler
+import org.bukkit.event.Listener
 import org.bukkit.inventory.ItemStack
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
+import org.mvplugins.multiverse.inventories.event.WorldChangeShareHandlingEvent
+import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints
+import org.mvplugins.multiverse.inventories.profile.ProfileDataSource
+import org.mvplugins.multiverse.inventories.profile.key.ContainerType
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey
+import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes
 import org.mvplugins.multiverse.inventories.share.Sharables
 import kotlin.test.*
 
 class WorldChangeTest : TestWithMockBukkit() {
 
     private lateinit var inventoriesConfig: InventoriesConfig
+
+    @Test
+    fun `world veto retains the source owner through quit`() {
+        val player = server.addPlayer("WorldVeto")
+        val from = player.world
+        val to = server.getWorld("ungrouped")!!
+        val checkpoints = serviceLocator.getService(PlayerInventoryCheckpoints::class.java)
+        val profiles = serviceLocator.getService(ProfileDataSource::class.java)
+        val listener = object : Listener {
+            @EventHandler
+            fun veto(event: WorldChangeShareHandlingEvent) {
+                if (event.toWorld == to.name) event.isCancelled = true
+            }
+        }
+        server.pluginManager.registerEvents(listener, multiverseInventories)
+        player.inventory.setItem(0, ItemStack.of(Material.EMERALD, 7))
+        assertTrue(player.teleport(to.spawnLocation))
+        assertEquals(to, player.world)
+        assertEquals(from.name, checkpoints.savedOwner(player).orElseThrow().world())
+        server.pluginManager.callEvent(org.bukkit.event.player.PlayerQuitEvent(player, null as String?))
+        checkpoints.drainQuitSaves().join()
+
+        val outgoing = ProfileKey.of(ContainerType.WORLD, from.name, ProfileTypes.SURVIVAL, player)
+        val destination = ProfileKey.of(ContainerType.WORLD, to.name, ProfileTypes.SURVIVAL, player)
+        assertEquals(Material.EMERALD, profiles.findPlayerProfile(outgoing).join().orElseThrow()
+            .get(Sharables.INVENTORY)[0].type)
+        assertTrue(profiles.findPlayerProfile(destination).join().isEmpty)
+    }
 
     @BeforeTest
     fun setUp() {

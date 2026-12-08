@@ -56,6 +56,10 @@ public final class InventoriesConfig {
         return this.configHandle.load();
     }
 
+    public Try<Void> loadForStartup() {
+        return this.configHandle.loadStrict();
+    }
+
     public FileConfiguration getConfig() {
         return this.configHandle.getConfig();
     }

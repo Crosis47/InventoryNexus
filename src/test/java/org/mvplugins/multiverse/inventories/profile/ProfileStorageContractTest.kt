@@ -3,6 +3,8 @@ package org.mvplugins.multiverse.inventories.profile
 import org.bukkit.GameMode
 import org.bukkit.Material
 import org.bukkit.inventory.ItemStack
+import org.junit.jupiter.api.condition.EnabledOnOs
+import org.junit.jupiter.api.condition.OS
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile
@@ -16,6 +18,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.CompletionException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -29,6 +33,62 @@ class ProfileStorageContractTest : TestWithMockBukkit() {
     private lateinit var data: ProfileDataSource
     private lateinit var cache: ProfileCacheManager
     private val owner = GlobalProfileKey.of(UUID.randomUUID(), "StorageTest")
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    fun `earlier JSON publications survive a failed later write and a retry replaces both`() {
+        val first = world("batch-first")
+        val second = world("batch-second")
+        writeHealth(first, 4.0)
+        writeHealth(second, 5.0)
+        val protectedFile = path("worlds/batch-second/StorageTest.json")
+        val original = Files.readString(protectedFile)
+        val storage = serviceLocator.getService(FlatFileProfileStorage::class.java)
+        val snapshots = listOf(first, second).map {
+            PlayerProfile.newProfile(it.forProfileType(ProfileTypes.SURVIVAL)).apply { set(Sharables.HEALTH, 8.0) }
+        }
+
+        Files.setAttribute(protectedFile, "dos:readonly", true)
+        try {
+            assertFailsWith<CompletionException> { storage.writeProfiles(snapshots).join() }
+            assertEquals(8.0, savedHealth(first))
+            assertEquals(original, Files.readString(protectedFile))
+        } finally {
+            Files.setAttribute(protectedFile, "dos:readonly", false)
+        }
+        storage.writeProfiles(snapshots).join()
+        assertEquals(8.0, savedHealth(first))
+        assertEquals(8.0, savedHealth(second))
+    }
+
+    @Test
+    fun `queued JSON I O expires before the destination can replace live values`() {
+        val config = serviceLocator.getService(InventoriesConfig::class.java)
+        config.enableGamemodeShareHandling = true
+        val player = server.addPlayer("QueueCustody")
+        val file = path("worlds/${player.world.name}/${player.name}.json").toFile()
+        val io = serviceLocator.getService(AsyncFileIO::class.java)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val preceding = io.queueFileAction(file) {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            player.inventory.setItem(0, ItemStack.of(Material.EMERALD, 3))
+            val start = System.nanoTime()
+            player.gameMode = GameMode.CREATIVE
+            val elapsed = (System.nanoTime() - start) / 1_000_000.0
+            println("Queued JSON mode event took $elapsed ms on the server thread")
+            assertEquals(GameMode.SURVIVAL, player.gameMode)
+            assertEquals(3, player.inventory.getItem(0)?.amount)
+            assertFalse(preceding.isDone)
+        } finally {
+            release.countDown()
+            preceding.join()
+        }
+    }
 
     @BeforeTest
     fun services() {

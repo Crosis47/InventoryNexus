@@ -79,16 +79,34 @@ final class FlatFileProfileStorage implements ProfileStorage {
 
     @Override
     public CompletableFuture<Void> writeProfile(PlayerProfile snapshot) {
-        File file = profileFile(ProfileKey.fromPlayerProfile(snapshot).scope());
-        return io.queueFileAction(file, () -> {
-            FileConfiguration document = readDocumentOrNew(file);
-            String type = snapshot.getProfileType().getName();
-            var previous = profileSection(document, type);
-            var values = PlayerProfileJsonSerializer.serialize(snapshot, previous == null ? Map.of() : sectionMap(previous));
-            if (previous != null || !values.isEmpty()) {
-                setSection(document, type, values);
-                writeDocument(file, document);
-            }
+        return writeProfiles(List.of(snapshot));
+    }
+
+    @Override
+    public CompletableFuture<Void> writeProfiles(List<PlayerProfile> snapshots) {
+        var byFile = new LinkedHashMap<File, List<PlayerProfile>>();
+        for (var snapshot : snapshots) {
+            File file = profileFile(ProfileKey.fromPlayerProfile(snapshot).scope());
+            byFile.computeIfAbsent(file, ignored -> new ArrayList<>()).add(snapshot);
+        }
+        return io.queueFilesAction(byFile.keySet().toArray(File[]::new), () -> {
+            var changed = new LinkedHashMap<File, FileConfiguration>();
+            byFile.forEach((file, profiles) -> {
+                FileConfiguration document = readDocumentOrNew(file);
+                for (var snapshot : profiles) {
+                    String type = snapshot.getProfileType().getName();
+                    var previous = profileSection(document, type);
+                    var values = PlayerProfileJsonSerializer.serialize(snapshot,
+                            previous == null ? Map.of() : sectionMap(previous));
+                    if (previous != null || !values.isEmpty()) {
+                        setSection(document, type, values);
+                        changed.put(file, document);
+                    }
+                }
+            });
+            // Each file is published atomically. A later failure can leave earlier outgoing
+            // copies published. The live source remains authoritative and a retry writes it again.
+            changed.forEach(this::writeDocument);
         });
     }
 

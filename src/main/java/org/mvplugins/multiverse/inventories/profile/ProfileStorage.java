@@ -23,6 +23,10 @@ interface ProfileStorage {
 
     CompletableFuture<Void> writeProfile(PlayerProfile snapshot);
 
+    default CompletableFuture<Void> writeProfiles(List<PlayerProfile> snapshots) {
+        return CompletableFuture.allOf(snapshots.stream().map(this::writeProfile).toArray(CompletableFuture[]::new));
+    }
+
     CompletableFuture<List<String>> listProfileTypes(ProfileScope scope);
 
     CompletableFuture<Void> deleteProfiles(ProfileScope scope, List<ProfileType> types);

@@ -17,6 +17,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 /** Checkpoints active inventories through Minecraft's normal player-data save path. */
@@ -31,6 +33,7 @@ public final class PlayerInventoryCheckpoints {
     private final NamespacedKey worldKey;
     private final NamespacedKey modeKey;
     private final Map<UUID, Checkpoint> online = new HashMap<>();
+    private final Map<UUID, CompletableFuture<Void>> quitWrites = new ConcurrentHashMap<>();
     private final PriorityQueue<Checkpoint> scheduled = new PriorityQueue<>(Comparator.comparingLong(checkpoint -> checkpoint.due));
     private long tick;
 
@@ -66,13 +69,29 @@ public final class PlayerInventoryCheckpoints {
         var data = player.getPersistentDataContainer();
         data.set(worldKey, PersistentDataType.STRING, world);
         data.set(modeKey, PersistentDataType.STRING, mode.name());
+        retainOwner(player, new Owner(world, mode));
+    }
+
+    /** Tracks the live source after a veto without writing destination metadata. */
+    public void retainOwner(Player player, Owner owner) {
         var checkpoint = online.computeIfAbsent(player.getUniqueId(), ignored -> new Checkpoint(player));
         scheduled.remove(checkpoint);
-        checkpoint.owner = new Owner(world, mode);
+        checkpoint.owner = owner;
         checkpoint.force = true;
         if (interval() > 0) {
             schedule(checkpoint, 1);
         }
+    }
+
+    public Owner activeOwner(Player player) {
+        var checkpoint = online.get(player.getUniqueId());
+        return checkpoint == null ? savedOwner(player).orElseGet(() -> new Owner(
+                player.getWorld().getName(), player.getGameMode())) : checkpoint.owner;
+    }
+
+    public boolean saveAppliedProfile(Player player) {
+        var checkpoint = online.get(player.getUniqueId());
+        return checkpoint != null && canSave(player) && saveIfChanged(checkpoint);
     }
 
     public void forget(Player player) {
@@ -80,6 +99,19 @@ public final class PlayerInventoryCheckpoints {
         if (checkpoint != null) {
             scheduled.remove(checkpoint);
         }
+    }
+
+    public CompletableFuture<Void> pendingQuit(UUID player) {
+        return quitWrites.get(player);
+    }
+
+    public void trackQuit(UUID player, CompletableFuture<Void> write) {
+        quitWrites.put(player, write);
+        write.whenComplete((ignored, failure) -> quitWrites.remove(player, write));
+    }
+
+    public CompletableFuture<Void> drainQuitSaves() {
+        return CompletableFuture.allOf(quitWrites.values().toArray(CompletableFuture[]::new));
     }
 
     public void beforeProfileSwitch(Player player) {
@@ -121,7 +153,7 @@ public final class PlayerInventoryCheckpoints {
             online.remove(player.getUniqueId(), checkpoint);
             return;
         }
-        if (!canSave(player) || !checkpoint.owner.matches(player)) {
+        if (!canSave(player)) {
             schedule(checkpoint, Math.min(RETRY_TICKS, interval));
             return;
         }
@@ -133,7 +165,7 @@ public final class PlayerInventoryCheckpoints {
         return !player.isDead() && player.getItemOnCursor().isEmpty();
     }
 
-    private void saveIfChanged(Checkpoint checkpoint) {
+    private boolean saveIfChanged(Checkpoint checkpoint) {
         Player player = checkpoint.player;
         try {
             ItemStack[] inventory = player.getInventory().getContents();
@@ -144,8 +176,10 @@ public final class PlayerInventoryCheckpoints {
                 checkpoint.enderChest = copyItems(enderChest);
                 checkpoint.force = false;
             }
+            return true;
         } catch (RuntimeException failure) {
             plugin.getLogger().log(Level.WARNING, "Could not checkpoint the player data for " + player.getName(), failure);
+            return false;
         }
     }
 
@@ -159,9 +193,6 @@ public final class PlayerInventoryCheckpoints {
     }
 
     public record Owner(String world, GameMode mode) {
-        boolean matches(Player player) {
-            return world.equals(player.getWorld().getName()) && mode == player.getGameMode();
-        }
     }
 
     private static final class Checkpoint {

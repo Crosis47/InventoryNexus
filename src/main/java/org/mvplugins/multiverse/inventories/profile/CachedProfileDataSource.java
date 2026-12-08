@@ -78,6 +78,19 @@ final class CachedProfileDataSource implements ProfileDataSource {
         }).thenCompose(ignored -> remember(target.scope()));
     }
 
+    synchronized CompletableFuture<Void> saveOutgoingProfiles(List<PlayerProfile> snapshots) {
+        if (snapshots.isEmpty()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        for (var snapshot : snapshots) {
+            names.observeFirstName(snapshot.getPlayerUUID(), snapshot.getPlayerName());
+        }
+        var saved = storage.writeProfiles(snapshots);
+        // A fresh read must queue behind the write, including after a partial JSON failure.
+        snapshots.forEach(profile -> cache.clearCacheForProfile(ProfileKey.fromPlayerProfile(profile)));
+        return saved.thenCompose(ignored -> names.saveObservedNames());
+    }
+
     @Override
     public CompletableFuture<Void> deletePlayerProfile(ProfileKey key) {
         return deletePlayerProfiles(key.scope(), new ProfileType[]{key.getProfileType()});

@@ -3,9 +3,14 @@ package org.mvplugins.multiverse.inventories.handleshare
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.GameMode
+import org.bukkit.event.EventHandler
+import org.bukkit.event.Listener
 import org.bukkit.inventory.ItemStack
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
+import org.mvplugins.multiverse.inventories.event.GameModeChangeShareHandlingEvent
+import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints
 import org.mvplugins.multiverse.inventories.share.Sharables
 import org.mvplugins.multiverse.inventories.util.PlayerStats
 import kotlin.arrayOfNulls
@@ -19,6 +24,32 @@ class GameModeChangeTest : TestWithMockBukkit() {
     private lateinit var inventoriesConfig: InventoriesConfig
     private var survivalItems = arrayOfNulls<ItemStack>(PlayerStats.INVENTORY_SIZE)
     private var creativeItems = arrayOfNulls<ItemStack>(PlayerStats.INVENTORY_SIZE)
+
+    @Test
+    fun `mode veto leaves the carried inventory owned by the previous mode`() {
+        val player = server.addPlayer("ModeVeto")
+        val checkpoints = serviceLocator.getService(PlayerInventoryCheckpoints::class.java)
+        var veto = true
+        server.pluginManager.registerEvents(object : Listener {
+            @EventHandler
+            fun onShare(event: GameModeChangeShareHandlingEvent) {
+                event.isCancelled = veto
+            }
+        }, multiverseInventories)
+        val diamond = ItemStack.of(Material.DIAMOND, 4)
+        player.inventory.setItem(0, diamond)
+        player.gameMode = GameMode.CREATIVE
+        assertEquals(GameMode.CREATIVE, player.gameMode)
+        assertEquals(GameMode.SURVIVAL, checkpoints.savedOwner(player).orElseThrow().mode())
+        assertEquals(diamond, player.inventory.getItem(0))
+
+        veto = false
+        player.gameMode = GameMode.ADVENTURE
+        assertEquals(GameMode.ADVENTURE, checkpoints.savedOwner(player).orElseThrow().mode())
+        assertTrue(player.inventory.getItem(0)?.isEmpty != false)
+        player.gameMode = GameMode.SURVIVAL
+        assertEquals(diamond, player.inventory.getItem(0))
+    }
 
     @BeforeTest
     fun setUp() {
