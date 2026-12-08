@@ -11,10 +11,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -143,10 +146,56 @@ final class MariaDbInventoryHistory implements HistoryStore {
 
     @Override
     public CompletableFuture<List<Entry>> list(UUID player, int limit, long offset) {
+        return listEntries("", List.of(player.toString()), limit, offset);
+    }
+
+    @Override
+    public CompletableFuture<List<PlayerEntry>> listPlayers(int limit, long offset) {
+        return submit("list players with inventory history", false, queries -> queries.read("""
+                SELECT players.player_uuid, s.player_name
+                FROM (SELECT DISTINCT player_uuid FROM %s) players
+                JOIN %s s ON s.id = (
+                    SELECT latest.id FROM %s latest WHERE latest.player_uuid = players.player_uuid
+                    ORDER BY latest.captured_ms DESC, latest.id DESC LIMIT 1
+                )
+                ORDER BY LOWER(s.player_name), players.player_uuid LIMIT ? OFFSET ?
+                """.formatted(snapshots, snapshots, snapshots),
+                row -> new PlayerEntry(UUID.fromString(row.getString(1)), row.getString(2)), pageLimit(limit), Math.max(0, offset)));
+    }
+
+    @Override
+    public CompletableFuture<List<Layout>> listLayouts(UUID player) {
+        return submit("list inventory history profile layouts", false, queries -> queries.read("""
+                SELECT s.stream_hash, s.owners
+                FROM (SELECT MAX(id) AS id FROM %s WHERE player_uuid = ? GROUP BY stream_hash) layouts
+                JOIN %s s ON s.id = layouts.id
+                """.formatted(snapshots, snapshots), row -> new Layout(row.getString(1), row.getString(2)), player.toString()));
+    }
+
+    @Override
+    public CompletableFuture<List<Entry>> listInLayouts(UUID player, Set<String> streams, int limit, long offset) {
+        if (streams.isEmpty()) {
+            return CompletableFuture.completedFuture(List.of());
+        }
+        var parameters = new ArrayList<String>();
+        parameters.add(player.toString());
+        parameters.addAll(streams);
+        String filter = " AND s.stream_hash IN (" + String.join(", ", Collections.nCopies(streams.size(), "?")) + ")";
+        return listEntries(filter, parameters, limit, offset);
+    }
+
+    private CompletableFuture<List<Entry>> listEntries(String filter, List<String> values, int limit, long offset) {
+        var parameters = new ArrayList<Object>(values);
+        parameters.add(pageLimit(limit));
+        parameters.add(Math.max(0, offset));
         return submit("list inventory snapshots", false, queries -> queries.read(
-                "SELECT " + ENTRY_COLUMNS + " FROM " + snapshots + " s WHERE s.player_uuid = ?"
+                "SELECT " + ENTRY_COLUMNS + " FROM " + snapshots + " s WHERE s.player_uuid = ?" + filter
                         + " ORDER BY s.captured_ms DESC, s.id DESC LIMIT ? OFFSET ?",
-                MariaDbInventoryHistory::readEntry, player.toString(), Math.max(1, Math.min(limit, 100)), Math.max(0, offset)));
+                MariaDbInventoryHistory::readEntry, parameters.toArray()));
+    }
+
+    private static int pageLimit(int limit) {
+        return Math.max(1, Math.min(limit, 100));
     }
 
     @Override

@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -28,6 +29,12 @@ public interface HistoryStore extends AutoCloseable {
     record Snapshot(Entry entry, int formatVersion, int dataVersion, String hash, byte[] payload) {
     }
 
+    record PlayerEntry(UUID id, String name) {
+    }
+
+    record Layout(String stream, String owners) {
+    }
+
     CompletableFuture<OptionalLong> record(Capture capture);
 
     default CompletableFuture<List<Entry>> list(UUID player, int limit) {
@@ -35,6 +42,12 @@ public interface HistoryStore extends AutoCloseable {
     }
 
     CompletableFuture<List<Entry>> list(UUID player, int limit, long offset);
+
+    CompletableFuture<List<PlayerEntry>> listPlayers(int limit, long offset);
+
+    CompletableFuture<List<Layout>> listLayouts(UUID player);
+
+    CompletableFuture<List<Entry>> listInLayouts(UUID player, Set<String> streams, int limit, long offset);
 
     CompletableFuture<Optional<Snapshot>> find(long id);
 

@@ -70,6 +70,26 @@ class MariaDbInventoryHistoryTest {
     }
 
     @Test
+    fun `browser lists each player once and pages only snapshots from selected layouts`() = withHistory { history ->
+        val survival = """{"INVENTORY":[["GROUP","survival","SURVIVAL"]]}"""
+        val creative = """{"INVENTORY":[["GROUP","survival","CREATIVE"]]}"""
+        val another = UUID.randomUUID()
+        val first = history.record(capture(10, survival, 1, name = "PreviousName")).join().orElseThrow()
+        history.record(capture(20, creative, 2, name = "Browser")).join()
+        val latest = history.record(capture(20, survival, 3, name = "BrowserNow")).join().orElseThrow()
+        history.record(capture(30, survival, 4, player = another, name = "Alex")).join()
+
+        assertEquals(listOf("Alex"), history.listPlayers(1, 0).join().map { it.name() })
+        assertEquals(listOf(HistoryStore.PlayerEntry(owner, "BrowserNow")), history.listPlayers(2, 1).join())
+        val layouts = history.listLayouts(owner).join().associate { it.owners() to it.stream() }
+        assertEquals(setOf(survival, creative), layouts.keys)
+        val streams = setOf(layouts.getValue(survival))
+        assertEquals(listOf(latest, first), history.listInLayouts(owner, streams, 5, 0).join().map { it.id() })
+        assertEquals(listOf(first), history.listInLayouts(owner, streams, 1, 1).join().map { it.id() })
+        assertTrue(history.listInLayouts(owner, emptySet(), 5, 0).join().isEmpty())
+    }
+
+    @Test
     fun `retention leaves one boundary snapshot per owner and only removes unreferenced payloads`() = withHistory { history ->
         val abandoned = history.record(capture(10, "survival", 1)).join().orElseThrow()
         val olderShared = history.record(capture(20, "survival", 2)).join().orElseThrow()
@@ -103,8 +123,8 @@ class MariaDbInventoryHistoryTest {
     }
 
     private fun capture(time: Long, scope: String, value: Byte, trigger: HistoryTrigger = HistoryTrigger.MANUAL,
-                        player: UUID = owner) =
-        HistoryStore.Capture(player, "HistoryTest", "world", "SURVIVAL", scope, Instant.ofEpochMilli(time),
+                        player: UUID = owner, name: String = "HistoryTest") =
+        HistoryStore.Capture(player, name, "world", "SURVIVAL", scope, Instant.ofEpochMilli(time),
             trigger, 1, 5019, 1, byteArrayOf(value))
 
     private fun withHistory(test: (MariaDbInventoryHistory) -> Unit) {

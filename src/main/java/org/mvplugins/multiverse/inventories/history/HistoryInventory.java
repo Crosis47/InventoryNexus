@@ -75,6 +75,15 @@ final class HistoryInventory {
         return new HistoryInventory(copy);
     }
 
+    boolean hasSection(Section section) {
+        return items.containsKey(section);
+    }
+
+    ItemStack copyItem(Section section, int slot) {
+        var contents = items.get(section);
+        return contents == null || slot >= contents.length || contents[slot] == null ? null : contents[slot].clone();
+    }
+
     boolean sameItems(HistoryInventory previous) {
         return previous != null && items.keySet().equals(previous.items.keySet())
                 && items.entrySet().stream().allMatch(entry -> Arrays.equals(entry.getValue(), previous.items.get(entry.getKey())));

@@ -1,9 +1,12 @@
-package org.mvplugins.multiverse.inventories.view; // New package
+package org.mvplugins.multiverse.inventories.view;
 
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.NotNull;
+
+import java.util.function.BiConsumer;
 
 /**
  * A custom InventoryHolder that serves as a marker for read-only inventories.
@@ -14,6 +17,27 @@ import org.jetbrains.annotations.NotNull;
 @ApiStatus.Experimental
 @ApiStatus.AvailableSince("5.2")
 public final class ReadOnlyInventoryHolder implements InventoryHolder {
+
+    private final BiConsumer<Player, Integer> navigation;
+
+    public ReadOnlyInventoryHolder() {
+        this(null);
+    }
+
+    public ReadOnlyInventoryHolder(BiConsumer<Player, Integer> navigation) {
+        this.navigation = navigation;
+    }
+
+    public boolean isInteractive() {
+        return navigation != null;
+    }
+
+    public void navigate(Player viewer, int slot) {
+        if (navigation != null) {
+            navigation.accept(viewer, slot);
+        }
+    }
+
     /**
      * {@inheritDoc}
      */

@@ -48,14 +48,17 @@ history:
 
 InventoryNexus records changed inventories during play and takes snapshots on world and game-mode changes, death, disconnect, shutdown, and supported online inventory edits. Use `history.triggers` to adjust event capture. Setting the periodic interval to `0` keeps the event and manual captures. History starts when you enable it and stores complete inventory contents separately from current profiles.
 
+- `/inventorynexus history` opens the in-game browser. Select a player with snapshots, then a world group or individual world. If game-mode profiles are enabled, select a profile before choosing a snapshot.
 - `/inventorynexus history status` shows whether capture is enabled, pending operations, and startup totals.
 - `/inventorynexus history capture <online-player>` takes a manual snapshot and prints its ID after it is saved.
-- `/inventorynexus history list <player> [page]` lists 20 snapshots per page. It accepts a known player name or UUID.
-- `/inventorynexus history show <id>` shows the saved item slots and profile owners.
-- `/inventorynexus history inspect <player> <time-or-#id>` opens a snapshot by ID or finds the latest snapshot at or before a time. Use an age such as `15m`, an ISO 8601 timestamp such as `2026-12-03T18:00:00Z`, or an ID such as `#42`.
+- `/inventorynexus history list <player> [page]` opens the snapshot browser in-game. It accepts a known player name or UUID and shows 20 snapshots per page.
+- `/inventorynexus history show <id>` opens a read-only inventory preview. Use **Ender chest** to see that part of the snapshot when it was captured, or **Back to history** to return to the browser.
+- `/inventorynexus history inspect <player> <time-or-#id>` opens the same preview by ID or finds the latest snapshot at or before a time. Use an age such as `15m`, an ISO 8601 timestamp such as `2026-12-03T18:00:00Z`, or an ID such as `#42`.
 - `/inventorynexus history compare <player> <from> [to|current]` compares two snapshots or compares a snapshot with the online player's current inventory if you omit `to`. The two sides must use the same inventory profile owners. Use two snapshot selectors for an offline player.
 
-Comparisons show quantity changes for each exact item variant and identify slot rearrangements when a section's item totals match. Outputs include snapshot IDs, timestamps, and profile owners. Comparisons show inventory differences between two points in time and cannot establish where missing items went.
+The browser uses the profile owners recorded at capture time. A snapshot that covered multiple groups or game-mode profiles appears under each recorded owner. Shared inventory data stored under the Survival profile appears under Survival even when captured in another game mode.
+
+The server console prints the snapshot list and previews as text. Comparisons also use text in-game. They show quantity changes for each exact item variant and identify slot rearrangements when a section's item totals match. Outputs include snapshot IDs, timestamps, and profile owners. Comparisons show inventory differences between two points in time and cannot establish where missing items went.
 
 History commands require `inventorynexus.history`, which defaults to operators. The MariaDB user needs permission to create the history tables on first enable. Retention keeps one checkpoint at or before the cutoff for each player and inventory ownership layout so unchanged inventories remain inspectable.
 

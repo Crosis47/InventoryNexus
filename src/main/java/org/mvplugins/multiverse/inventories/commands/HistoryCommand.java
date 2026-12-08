@@ -12,6 +12,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
+import org.mvplugins.multiverse.inventories.history.HistoryMenu;
 import org.mvplugins.multiverse.inventories.history.HistoryStore;
 import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
 import org.mvplugins.multiverse.inventories.history.InventoryHistory;
@@ -36,13 +37,30 @@ final class HistoryCommand extends InventoriesCommand {
 
     private final MultiverseInventories plugin;
     private final InventoryHistory history;
+    private final HistoryMenu menu;
     private final PlayerNamesMapper names;
 
     @Inject
-    HistoryCommand(MultiverseInventories plugin, InventoryHistory history, PlayerNamesMapper names) {
+    HistoryCommand(MultiverseInventories plugin, InventoryHistory history, HistoryMenu menu, PlayerNamesMapper names) {
         this.plugin = plugin;
         this.history = history;
+        this.menu = menu;
         this.names = names;
+    }
+
+    @Subcommand("history")
+    @CommandPermission("inventorynexus.history")
+    @Description("Browse inventory history by player, world group, and profile.")
+    void history(MVCommandIssuer issuer) {
+        if (!available(issuer)) {
+            return;
+        }
+        var sender = issuer.getIssuer();
+        if (sender instanceof Player viewer) {
+            menu.browsePlayers(viewer, 1);
+        } else {
+            sender.sendMessage("Use inventorynexus history list <player> [page] to list snapshots from the console.");
+        }
     }
 
     @Subcommand("history status")
@@ -64,7 +82,13 @@ final class HistoryCommand extends InventoriesCommand {
             throw new InvalidCommandArgument("History pages start at 1.");
         }
         var sender = issuer.getIssuer();
-        respond(sender, history.store().list(playerId(player), 20, (page - 1L) * 20), entries -> {
+        UUID target = playerId(player);
+        if (sender instanceof Player viewer) {
+            menu.browse(viewer, target, player, page);
+            return;
+        }
+        int pageSize = HistoryMenu.ENTRIES_PER_PAGE;
+        respond(sender, history.store().list(target, pageSize, (page - 1L) * pageSize), entries -> {
             if (entries.isEmpty()) {
                 sender.sendMessage("No inventory snapshots found for " + player + ".");
             } else {
@@ -81,9 +105,15 @@ final class HistoryCommand extends InventoriesCommand {
             return;
         }
         var sender = issuer.getIssuer();
-        respond(sender, history.store().find(snapshotId), result -> {
+        var request = history.store().find(snapshotId);
+        String missing = "No inventory snapshot found with ID " + snapshotId + ".";
+        if (sender instanceof Player viewer) {
+            menu.preview(viewer, request, missing);
+            return;
+        }
+        respond(sender, request, result -> {
             if (result.isEmpty()) {
-                sender.sendMessage("No inventory snapshot found with ID " + snapshotId + ".");
+                sender.sendMessage(missing);
                 return;
             }
             showSnapshot(sender, result.get());
@@ -99,11 +129,16 @@ final class HistoryCommand extends InventoriesCommand {
             return;
         }
         var sender = issuer.getIssuer();
-        respond(sender, select(playerId(player), selector, Instant.now()), snapshot -> {
+        var request = select(playerId(player), selector, Instant.now());
+        if (sender instanceof Player viewer) {
+            menu.preview(viewer, request, snapshotMissing(player, selector));
+            return;
+        }
+        respond(sender, request, snapshot -> {
             if (snapshot.isPresent()) {
                 showSnapshot(sender, snapshot.get());
             } else {
-                snapshotMissing(sender, player, selector);
+                sender.sendMessage(snapshotMissing(player, selector));
             }
         });
     }
@@ -125,9 +160,9 @@ final class HistoryCommand extends InventoriesCommand {
             var snapshots = select(playerId, from, now).thenCombine(select(playerId, to, now), SnapshotPair::new);
             respond(sender, snapshots, pair -> {
                 if (pair.from().isEmpty()) {
-                    snapshotMissing(sender, player, from);
+                    sender.sendMessage(snapshotMissing(player, from));
                 } else if (pair.to().isEmpty()) {
-                    snapshotMissing(sender, player, to);
+                    sender.sendMessage(snapshotMissing(player, to));
                 } else {
                     var before = pair.from().get();
                     var after = pair.to().get();
@@ -174,7 +209,7 @@ final class HistoryCommand extends InventoriesCommand {
     private void compareCurrent(CommandSender sender, String player, UUID id, String selector,
                                 Optional<HistoryStore.Snapshot> snapshot) {
         if (snapshot.isEmpty()) {
-            snapshotMissing(sender, player, selector);
+            sender.sendMessage(snapshotMissing(player, selector));
             return;
         }
         var live = Bukkit.getPlayer(id);
@@ -210,9 +245,9 @@ final class HistoryCommand extends InventoriesCommand {
         return history.store().findAtOrBefore(player, parseCutoff(selector, now));
     }
 
-    private static void snapshotMissing(CommandSender sender, String player, String selector) {
+    private static String snapshotMissing(String player, String selector) {
         String criterion = selector.startsWith("#") ? " with ID " : " at or before ";
-        sender.sendMessage("No inventory snapshot for " + player + criterion + selector + ".");
+        return "No inventory snapshot for " + player + criterion + selector + ".";
     }
 
     static Instant parseCutoff(String selector, Instant now) {

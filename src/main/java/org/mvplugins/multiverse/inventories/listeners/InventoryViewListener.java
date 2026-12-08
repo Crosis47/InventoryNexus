@@ -6,6 +6,7 @@ import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
@@ -49,9 +50,20 @@ final class InventoryViewListener implements MVInvListener {
     @DefaultEventPriority(EventPriority.NORMAL)
     void onInventoryClick(InventoryClickEvent event) {
         // If it's a read-only inventory, cancel all clicks.
-        if (event.getInventory().getHolder() instanceof ReadOnlyInventoryHolder ||
-                (event.getClickedInventory() != null && event.getClickedInventory().getHolder() instanceof ReadOnlyInventoryHolder)) {
+        if (event.getInventory().getHolder() instanceof ReadOnlyInventoryHolder holder) {
+            int slot = event.getRawSlot();
+            boolean navigate = !event.isCancelled() && holder.isInteractive()
+                    && slot >= 0 && slot < event.getView().getTopInventory().getSize()
+                    && (event.getClick() == ClickType.LEFT || event.getClick() == ClickType.RIGHT);
             event.setCancelled(true);
+            if (navigate && event.getWhoClicked() instanceof Player viewer) {
+                // Paper applies inventory click results before it is safe to open another view.
+                Bukkit.getScheduler().runTask(inventories, () -> {
+                    if (viewer.isOnline() && viewer.getOpenInventory().getTopInventory().getHolder() == holder) {
+                        holder.navigate(viewer, slot);
+                    }
+                });
+            }
             return;
         }
 

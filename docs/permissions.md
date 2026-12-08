@@ -41,7 +41,7 @@ Each command checks its permission before queuing an action. The sender who queu
 | `inventorynexus.view.modify` | `/inventorynexus modify <player> <world>` | Open the inventory editor for a player and world. This command checks `inventorynexus.view.modify` directly. Grant `inventorynexus.view` as well for access to `/inventorynexus view`. |
 | `inventorynexus.give` | `/inventorynexus give` | Add an item to a player's live or stored inventory for the selected world and profile. |
 | `inventorynexus.lastlocation` | `/inventorynexus lastlocation <world>`, `/inventorynexus ll <world>` | Teleport yourself to your saved location in another world or to its spawn when no saved location applies. Selecting your current world leaves you where you are. |
-| `inventorynexus.history` | `/inventorynexus history status`, `list`, `show`, `inspect`, `compare`, `capture` | Check history status, inspect and compare anyone's snapshots, compare with an online player's live inventory, and take manual snapshots of online players. MariaDB and `history.enabled: true` are required for capture and lookup. |
+| `inventorynexus.history` | `/inventorynexus history`, `history status`, `list`, `show`, `inspect`, `compare`, `capture` | Browse and preview anyone's snapshots in-game, compare snapshots or a live inventory, check history status, and capture snapshots of online players. MariaDB and `history.enabled: true` are required for capture and lookup. |
 
 ## World groups and sharing
 

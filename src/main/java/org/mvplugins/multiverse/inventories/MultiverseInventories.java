@@ -18,6 +18,7 @@ import org.mvplugins.multiverse.inventories.commands.InventoriesCommand;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.handleshare.SingleShareWriter;
 import org.mvplugins.multiverse.inventories.handleshare.WriteOnlyShareHandler;
+import org.mvplugins.multiverse.inventories.history.HistoryMenu;
 import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
 import org.mvplugins.multiverse.inventories.history.InventoryHistory;
 import org.mvplugins.multiverse.inventories.integration.multiverse.MultiverseIntegration;
@@ -163,6 +164,7 @@ public class MultiverseInventories extends JavaPlugin {
         }
         try {
             if (ready) {
+                getService(HistoryMenu.class).close();
                 saveOnlinePlayers();
             }
         } finally {
