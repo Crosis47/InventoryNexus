@@ -27,3 +27,72 @@ jobs:
           name: InventoryNexus
           path: build/libs/InventoryNexus-*.jar
           if-no-files-found: error
+      - name: Upload default JUnit XML
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: default-junit-xml
+          path: build/test-results/test/TEST-*.xml
+
+  mariadb:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_RANDOM_ROOT_PASSWORD: '1'
+          MARIADB_DATABASE: inventorynexus_test
+          MARIADB_USER: inventorynexus_test
+          MARIADB_PASSWORD: local-ci-only
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Build and test with MariaDB
+        env:
+          INVENTORYNEXUS_TEST_MARIADB_PORT: ${{ job.services.mariadb.ports['3306'] }}
+          INVENTORYNEXUS_TEST_MARIADB_DATABASE: inventorynexus_test
+          INVENTORYNEXUS_TEST_MARIADB_USERNAME: inventorynexus_test
+          INVENTORYNEXUS_TEST_MARIADB_PASSWORD: local-ci-only
+        run: bash ./gradlew build
+      - name: Verify both MariaDB test suites ran
+        if: ${{ !cancelled() }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          reports = Path("build/test-results/test")
+          package = "org.mvplugins.multiverse.inventories.profile"
+          problems = []
+          for suite in ("MariaDbProfileStorageTest", "MariaDbInventoryHistoryTest"):
+              report = reports / f"TEST-{package}.{suite}.xml"
+              if not report.is_file():
+                  problems.append(f"{suite}: missing JUnit XML")
+                  continue
+              result = ET.parse(report).getroot()
+              tests = int(result.attrib["tests"])
+              skipped = int(result.attrib["skipped"])
+              print(f"{suite}: {tests} tests, {skipped} skipped")
+              if tests <= 0 or skipped != 0:
+                  problems.append(f"{suite}: expected at least one test and zero skips")
+
+          if problems:
+              raise SystemExit("\n".join(problems))
+          PY
+      - name: Upload MariaDB JUnit XML
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mariadb-junit-xml
+          path: build/test-results/test/TEST-*.xml
