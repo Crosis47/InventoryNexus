@@ -28,6 +28,7 @@ import static org.mvplugins.multiverse.inventories.internal.locale.message.Messa
 
 @Service
 public class CloneWorldGroupCommand extends BulkEditCommand {
+    private static final String PERMISSION = "inventorynexus.bulkedit";
 
     private final CommandQueueManager commandQueueManager;
     private final IncludeGroupsWorldsFlag flags;
@@ -43,7 +44,7 @@ public class CloneWorldGroupCommand extends BulkEditCommand {
     }
 
     @Subcommand("bulkedit playerprofile clone-world-group")
-    @CommandPermission("inventorynexus.bulkedit")
+    @CommandPermission(PERMISSION)
     @CommandCompletion("@mvinvplayernames @mvinvcontainerkey @mvinvcontainerkeys @mvinvprofiletypes:multiple " +
             "@flags:groupName=" + IncludeGroupsWorldsFlag.NAME)
     @Syntax("<players> <from-group/world> <to-groups/worlds> [profile-type]")
@@ -88,7 +89,7 @@ public class CloneWorldGroupCommand extends BulkEditCommand {
 
         outputActionSummary(issuer, bulkEditAction);
 
-        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
+        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer, PERMISSION)
                 .prompt(Message.of(MVInvi18n.BULKEDIT_PLAYERPROFILE_CLONEWORLDGROUP_CONFIRMPROMPT,
                         replace("{containertype}").with(fromContainerKey.getContainerType()),
                         replace("{container}").with(fromContainerKey.getDataName())))

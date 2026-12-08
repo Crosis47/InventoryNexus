@@ -23,6 +23,7 @@ import org.mvplugins.multiverse.inventories.profile.PlayerNamesMapper;
 import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainerStoreProvider;
@@ -135,10 +136,12 @@ final class ShareHandleListener implements MVInvListener {
 
         long startTime = System.nanoTime();
         List<CompletableFuture<PlayerProfile>> profileFutures = new ArrayList<>();
-        config.getPreloadDataOnJoinWorlds().forEach(worldName -> profileFutures.add(profileDataSource.getPlayerProfile(
-                ProfileKey.of(ContainerType.WORLD, worldName, ProfileTypes.SURVIVAL, event.getUniqueId(), event.getName()))));
-        config.getPreloadDataOnJoinGroups().forEach(groupName -> profileFutures.add(profileDataSource.getPlayerProfile(
-                ProfileKey.of(ContainerType.GROUP, groupName, ProfileTypes.SURVIVAL, event.getUniqueId(), event.getName()))));
+        for (var type : ProfileTypes.getApplicableTypes()) {
+            config.getPreloadDataOnJoinWorlds().forEach(worldName -> profileFutures.add(profileDataSource.getPlayerProfile(
+                    ProfileKey.of(ContainerType.WORLD, worldName, type, event.getUniqueId(), event.getName()))));
+            config.getPreloadDataOnJoinGroups().forEach(groupName -> profileFutures.add(profileDataSource.getPlayerProfile(
+                    ProfileKey.of(ContainerType.GROUP, groupName, type, event.getUniqueId(), event.getName()))));
+        }
         Try.run(() -> CompletableFuture.allOf(profileFutures.toArray(new CompletableFuture[0])).get(10, TimeUnit.SECONDS))
                 .onSuccess(ignore -> Logging.finer("Preloaded data for Player{name:'%s', uuid:'%s'}. Time taken: %4.4f ms",
                         event.getName(), event.getUniqueId(), (System.nanoTime() - startTime) / 1000000.0))
@@ -369,8 +372,32 @@ final class ShareHandleListener implements MVInvListener {
     }
 
     private void recordOwner(Player player, String world, GameMode mode) {
-        currentProfiles.put(player.getUniqueId(), new WorldAndMode(world, mode));
+        var previous = currentProfiles.put(player.getUniqueId(), new WorldAndMode(world, mode));
         checkpoints.profileApplied(player, world, mode);
+        if (previous == null || !previous.world().equals(world)) {
+            warmWorldProfiles(player, world, config.getEnableGamemodeShareHandling()
+                    ? ProfileTypes.forGameMode(mode) : ProfileTypes.getDefault());
+        }
+    }
+
+    private void warmWorldProfiles(Player player, String world, ProfileType preferredType) {
+        if (inventories.getStorageRuntime().usesMariaDb()) {
+            return;
+        }
+        try {
+            var types = new java.util.LinkedHashSet<ProfileType>();
+            types.add(preferredType);
+            types.addAll(ProfileTypes.getApplicableTypes());
+            var groups = worldGroupManager.getGroupsForWorld(world);
+            for (var type : types) {
+                profileDataSource.getPlayerProfile(ProfileKey.of(ContainerType.WORLD, world, type, player));
+                for (var group : groups) {
+                    profileDataSource.getPlayerProfile(group.getGroupProfileContainer().getProfileKey(type, player));
+                }
+            }
+        } catch (RuntimeException failure) {
+            inventories.getLogger().log(Level.FINE, "Could not preload profiles for " + player.getName(), failure);
+        }
     }
 
     private void recordLastLocation(Player player, java.util.function.Supplier<CompletableFuture<Void>> write) {
@@ -404,6 +431,7 @@ final class ShareHandleListener implements MVInvListener {
             player.sendMessage(LOAD_FAILED);
             return;
         }
+        warmWorldProfiles(player, event.getTo().getWorld().getName(), ProfileTypes.forPlayer(player));
         if (!player.isDead() || !config.getResetLastLocationOnDeath()) {
             var owner = currentProfiles.get(player.getUniqueId());
             if (owner == null || owner.world().equals(event.getFrom().getWorld().getName())) {

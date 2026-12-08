@@ -17,6 +17,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -36,6 +38,7 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
     private Map<UUID, String> names;
     private CompletableFuture<Void> writes = CompletableFuture.completedFuture(null);
     private volatile Throwable flushFailure;
+    private volatile boolean closed;
 
     MariaDbLiveStorage(MariaDbProfileStorage database, DatabaseJournal journal, int capacity, Logger logger) throws IOException {
         this.database = database;
@@ -266,9 +269,10 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
         try {
             var entry = journal.append(edit);
             pending.incrementAndGet();
-            writes = writes.thenCompose(ignored -> database.apply(edit)).thenRun(() -> {
-                DatabaseJournal.committed(entry);
-                pending.decrementAndGet();
+            writes = writes.thenCompose(ignored -> {
+                var flushed = new CompletableFuture<Void>();
+                publishWithRetry(edit, entry, 100, flushed);
+                return flushed;
             }).whenComplete((ignored, error) -> {
                 if (error != null && flushFailure == null) {
                     flushFailure = error;
@@ -280,6 +284,33 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
         }
     }
 
+    private void publishWithRetry(DatabaseState.Edit edit, java.nio.file.Path entry, long delayMillis,
+                                  CompletableFuture<Void> flushed) {
+        if (closed) {
+            flushed.completeExceptionally(new IllegalStateException("Database has closed with pending journal entries"));
+            return;
+        }
+        database.apply(edit).thenRun(() -> DatabaseJournal.committed(entry)).whenComplete((ignored, failure) -> {
+            if (failure == null) {
+                pending.decrementAndGet();
+                flushed.complete(null);
+                return;
+            }
+            Throwable cause = failure instanceof CompletionException ? failure.getCause() : failure;
+            boolean retryable = cause instanceof MariaDbProfileStorage.SqlOperationFailure sql && sql.retryable
+                    || cause instanceof RejectedExecutionException || cause instanceof UncheckedIOException;
+            if (!retryable || closed) {
+                flushed.completeExceptionally(failure);
+                return;
+            }
+            if (delayMillis == 100) {
+                logger.warning("MariaDB profile publication will retry. Recovery is saved in the journal. " + cause.getMessage());
+            }
+            CompletableFuture.delayedExecutor(delayMillis, TimeUnit.MILLISECONDS)
+                    .execute(() -> publishWithRetry(edit, entry, Math.min(5000, delayMillis * 2), flushed));
+        });
+    }
+
     @Override
     public void close() {
         try {
@@ -289,6 +320,7 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
         } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
             logger.warning("InventoryNexus retained pending MariaDB writes for startup replay.");
         } finally {
+            closed = true;
             database.close();
         }
     }

@@ -58,9 +58,9 @@ final class DatabaseJournal {
 
     static void committed(Path entry) {
         try {
-            Files.delete(entry);
+            Files.deleteIfExists(entry);
         } catch (IOException error) {
-            throw new UncheckedIOException("Could not clear a committed MariaDB journal entry", error);
+            throw new UncheckedIOException("Could not clear a committed profile journal entry", error);
         }
     }
 

@@ -28,6 +28,7 @@ import java.util.concurrent.CompletableFuture;
 
 @Service
 final class ClearCommand extends BulkEditCommand {
+    private static final String PERMISSION = "inventorynexus.bulkedit";
 
     private final CommandQueueManager commandQueueManager;
     private final Flags flags;
@@ -44,7 +45,7 @@ final class ClearCommand extends BulkEditCommand {
     }
 
     @Subcommand("bulkedit globalprofile clear")
-    @CommandPermission("inventorynexus.bulkedit")
+    @CommandPermission(PERMISSION)
     @CommandCompletion("@mvinvplayernames @flags:groupName=" + Flags.NAME)
     @Syntax("<players> [--clear-all-player-profiles]")
     void onCommand(
@@ -65,13 +66,14 @@ final class ClearCommand extends BulkEditCommand {
 
         outputActionSummary(issuer, bulkEditAction);
 
-        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
+        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer, PERMISSION)
                 .prompt(Message.of(MVInvi18n.BULKEDIT_GLOBALPROFILE_CLEAR_CONFIRMPROMPT))
                 .action(() -> runBulkEditAction(issuer, bulkEditAction)));
     }
 
     @Service
     private static final class Flags extends FlagBuilder {
+    private static final String PERMISSION = "inventorynexus.bulkedit";
         private static final String NAME = "mvinvbulkeditglobalprofileclear";
 
         @Inject

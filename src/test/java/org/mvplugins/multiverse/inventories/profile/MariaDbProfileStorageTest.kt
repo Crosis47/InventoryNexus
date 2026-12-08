@@ -20,6 +20,10 @@ import java.nio.file.Files
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CompletionException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.logging.Handler
+import java.util.logging.LogRecord
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -36,6 +40,44 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         "in_test_${UUID.randomUUID().toString().take(8)}_", false, 2, 0, 1200, 2, 12, Duration.ofSeconds(8))
     private val first = GlobalProfileKey.of(UUID.randomUUID(), "StorageTest")
     private val second = GlobalProfileKey.of(UUID.randomUUID(), "Destination")
+
+    @Test
+    fun `transient SQL failure retries in order while local checkpoints remain available`() {
+        val scope = ProfileScope.of(WORLD, "retry", first)
+        val key = scope.forProfileType(SURVIVAL)
+        val journal = DatabaseJournal(multiverseInventories.dataFolder.toPath().resolve("transient-journal"))
+        val database = MariaDbProfileStorage.initialize(settings).join()
+        database.acquireWriterLease().join()
+        val retryStarted = CountDownLatch(1)
+        val logger = java.util.logging.Logger.getAnonymousLogger()
+        logger.addHandler(object : Handler() {
+            override fun publish(record: LogRecord) {
+                if (record.message.contains("will retry")) retryStarted.countDown()
+            }
+            override fun flush() {}
+            override fun close() {}
+        })
+        val trigger = "${settings.tablePrefix()}retry_write"
+        sql().use { it.execute("""
+            CREATE TRIGGER $trigger BEFORE INSERT ON ${settings.tablePrefix()}profiles
+            FOR EACH ROW SIGNAL SQLSTATE '40001' SET MESSAGE_TEXT = 'transient storage test'
+        """.trimIndent()) }
+        MariaDbLiveStorage(database, journal, 8, logger).use { live ->
+            try {
+                live.writeProfile(PlayerProfile.newProfile(key).apply { set(Sharables.HEALTH, 6.0) }).join()
+                assertTrue(retryStarted.await(5, TimeUnit.SECONDS))
+                live.writeProfile(PlayerProfile.newProfile(key).apply { set(Sharables.HEALTH, 9.0) }).join()
+                assertEquals(9.0, live.readProfile(key).join().orElseThrow().get(Sharables.HEALTH))
+                assertEquals(2, journal.entries().size)
+            } finally {
+                sql().use { it.execute("DROP TRIGGER $trigger") }
+            }
+        }
+        assertTrue(journal.entries().isEmpty())
+        MariaDbProfileStorage.open(settings).join().use { reopened ->
+            assertEquals(9.0, storedHealth(reopened, scope, SURVIVAL))
+        }
+    }
 
     @Test
     fun `multi owner acceptance consumes one slot and restart replays both rows`() {

@@ -17,6 +17,7 @@ import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
 
 final class MigratePlayerNameCommand extends InventoriesCommand {
+    private static final String PERMISSION = "inventorynexus.bulkedit";
 
     private final CommandQueueManager commandQueueManager;
     private final ProfileDataSource profileDataSource;
@@ -29,7 +30,7 @@ final class MigratePlayerNameCommand extends InventoriesCommand {
     }
 
     @Subcommand("bulkedit migrate player-name")
-    @CommandPermission("inventorynexus.bulkedit")
+    @CommandPermission(PERMISSION)
     @Syntax("<current-name> <new-name>")
     @Description("Only use this if automatic migration failed for some reason.")
     void onCommand(
@@ -37,7 +38,7 @@ final class MigratePlayerNameCommand extends InventoriesCommand {
             String oldName,
             String newName
     ) {
-        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
+        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer, PERMISSION)
                 .prompt(Message.of(MVInvi18n.BULKEDIT_PLAYERPROFILE_MIGRATEPLAYERNAME_CONFIRMPROMPT,
                         replace("{oldname}").with(oldName),
                         replace("{newname}").with(newName)))

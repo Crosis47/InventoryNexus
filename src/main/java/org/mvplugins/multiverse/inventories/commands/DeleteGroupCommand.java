@@ -22,6 +22,7 @@ import static org.mvplugins.multiverse.inventories.internal.locale.message.Messa
 
 @Service
 final class DeleteGroupCommand extends InventoriesCommand {
+    private static final String PERMISSION = "inventorynexus.deletegroup";
     private final CommandQueueManager commandQueueManager;
     private final WorldGroupManager worldGroupManager;
 
@@ -35,7 +36,7 @@ final class DeleteGroupCommand extends InventoriesCommand {
     }
 
     @Subcommand("delete-group")
-    @CommandPermission("inventorynexus.deletegroup")
+    @CommandPermission(PERMISSION)
     @CommandCompletion("@worldGroups")
     @Syntax("<group>")
     @Description("Deletes a World Group.")
@@ -46,7 +47,7 @@ final class DeleteGroupCommand extends InventoriesCommand {
             @Description("Inventories group to delete.")
             WorldGroup group
     ) {
-        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
+        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer, PERMISSION)
                 .prompt(Message.of(MVInvi18n.DELETEGROUP_CONFIRMPROMPT, replace("{group}").with(group.getName())))
                 .action(() -> doDeleteGroup(issuer, group)));
         worldGroupManager.checkForConflicts().sendConflictIssue(issuer);

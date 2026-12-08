@@ -24,10 +24,12 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -35,10 +37,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 import static org.mvplugins.multiverse.inventories.profile.PlayerProfileJsonSerializer.sectionMap;
 
@@ -46,9 +51,16 @@ import static org.mvplugins.multiverse.inventories.profile.PlayerProfileJsonSeri
 @ContractsProvided(FlatFileProfileStorage.class)
 final class FlatFileProfileStorage implements ProfileStorage {
 
+    private static final int JOURNAL_CAPACITY = 256;
     private final AsyncFileIO io;
     private final ProfileFilesLocator files;
     private final Cache<File, FileConfiguration> documents;
+    // Access under the I/O queue monitor, so a competing queued edit cannot leave a stale fast read.
+    private final Map<File, Map<String, PlayerProfile>> accepted = new HashMap<>();
+    private final Map<Path, Set<File>> publications = new HashMap<>();
+    private final Map<File, CompletableFuture<Void>> ordinaryEdits = new HashMap<>();
+    private DatabaseJournal journal;
+    private Logger logger;
 
     @Inject
     FlatFileProfileStorage(AsyncFileIO io, ProfileFilesLocator files, InventoriesConfig config) {
@@ -61,20 +73,139 @@ final class FlatFileProfileStorage implements ProfileStorage {
                 .build();
     }
 
+    void openJournal(Path directory, Logger logger) {
+        try {
+            var local = new DatabaseJournal(directory);
+            for (var entry : local.entries()) {
+                publish(DatabaseJournal.read(entry));
+                DatabaseJournal.committed(entry);
+            }
+            this.journal = local;
+            this.logger = logger;
+        } catch (IOException error) {
+            throw new UncheckedIOException("Could not recover the JSON profile journal", error);
+        }
+    }
+
+    void checkJournalCapacity() {
+        synchronized (io) {
+            if (publications.size() >= JOURNAL_CAPACITY) {
+                throw new IllegalStateException("InventoryNexus has reached the JSON profile journal capacity");
+            }
+        }
+    }
+
+    int pendingPublications() {
+        synchronized (io) {
+            return publications.size();
+        }
+    }
+
     @Override
     public CompletableFuture<Optional<PlayerProfile>> readProfile(ProfileKey key) {
         File file = profileFile(key.scope());
-        return io.queueFileCallable(file, () -> {
-            var document = documents.get(file, FlatFileProfileStorage::readDocument);
-            if (document == null) {
-                return Optional.empty();
+        synchronized (io) {
+            var buffered = accepted.get(file);
+            if (buffered != null) {
+                var snapshot = buffered.get(key.getProfileType().getName());
+                if (snapshot != null) {
+                    return CompletableFuture.completedFuture(Optional.of(snapshot.snapshotForStorage()));
+                }
+                // Other modes in this file are unaffected by the queued publications. The
+                // published file can be read while the writer prepares its atomic replacement.
+                if (!ordinaryEdits.containsKey(file)) {
+                    return CompletableFuture.supplyAsync(() -> readStoredProfile(key, readDocument(file)), io.getExecutor());
+                }
             }
-            var section = profileSection(document, key.getProfileType().getName());
-            if (section == null || section.getKeys(false).isEmpty()) {
-                return Optional.empty();
+            return io.queueFileCallable(file, () -> readStoredProfile(key, documents.get(file, FlatFileProfileStorage::readDocument)));
+        }
+    }
+
+    private Optional<PlayerProfile> readStoredProfile(ProfileKey key, FileConfiguration document) {
+        var section = document == null ? null : profileSection(document, key.getProfileType().getName());
+        return section == null || section.getKeys(false).isEmpty() ? Optional.empty()
+                : Optional.of(PlayerProfileJsonSerializer.deserialize(key, sectionMap(section)));
+    }
+
+    @Override
+    public CompletableFuture<Void> checkpointProfiles(List<PlayerProfile> snapshots) {
+        if (snapshots.isEmpty()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        try {
+            var byFile = new LinkedHashMap<File, Map<String, PlayerProfile>>();
+            var names = new HashMap<UUID, String>();
+            var rows = new ArrayList<DatabaseState.ProfileEdit>(snapshots.size());
+            for (var snapshot : snapshots) {
+                var key = ProfileKey.fromPlayerProfile(snapshot);
+                String name = snapshot.getPlayerName();
+                var previous = names.putIfAbsent(key.getPlayerUUID(), name);
+                if (previous != null && !previous.equals(name)) {
+                    throw new IllegalArgumentException("Conflicting player names in the JSON checkpoint");
+                }
+                String type = key.getProfileType().getName();
+                byFile.computeIfAbsent(profileFile(key.scope()), ignored -> new LinkedHashMap<>()).put(type, snapshot);
+                rows.add(new DatabaseState.ProfileEdit(DatabaseState.Key.of(key.scope(), type),
+                        PlayerProfileJsonSerializer.encodeRecord(PlayerProfileJsonSerializer.serialize(snapshot, Map.of()))));
             }
-            return Optional.of(PlayerProfileJsonSerializer.deserialize(key, sectionMap(section)));
+            var edit = new DatabaseState.Edit(List.copyOf(rows), List.of(), Map.copyOf(names));
+            synchronized (io) {
+                checkJournalCapacity();
+                var entry = journal.append(edit);
+                publications.put(entry, byFile.keySet());
+                byFile.forEach((file, profiles) -> accepted.computeIfAbsent(file, ignored -> new HashMap<>()).putAll(profiles));
+                io.queuePublication(byFile.keySet().toArray(File[]::new), () -> {
+                    publish(edit);
+                    DatabaseJournal.committed(entry);
+                }, error -> logger.log(Level.WARNING, "JSON profile publication will retry. Recovery is saved in the journal.", error))
+                        .thenRun(() -> releasePublication(entry, byFile));
+            }
+            return CompletableFuture.completedFuture(null);
+        } catch (IOException error) {
+            return CompletableFuture.failedFuture(new UncheckedIOException("Could not checkpoint the JSON player data", error));
+        } catch (RuntimeException error) {
+            return CompletableFuture.failedFuture(error);
+        }
+    }
+
+    private void publish(DatabaseState.Edit edit) {
+        if (!edit.globals().isEmpty() || edit.names() == null) {
+            throw new IllegalStateException("Invalid JSON profile journal entry");
+        }
+        var changed = new LinkedHashMap<File, JsonConfiguration>();
+        for (var row : edit.profiles()) {
+            var key = row.key();
+            var file = files.playerProfile(key.scopeType(), key.scopeName(), edit.names().get(key.player()));
+            var document = changed.computeIfAbsent(file, FlatFileProfileStorage::readDocumentOrNew);
+            var previous = profileSection(document, key.type());
+            setSection(document, key.type(), PlayerProfileJsonSerializer.mergeStored(
+                    previous == null ? Map.of() : sectionMap(previous), PlayerProfileJsonSerializer.decodeRecord(row.payload())));
+        }
+        changed.forEach((file, document) -> {
+            document.options().continueOnSerializationError(false);
+            atomicWrite(file, temp -> {
+                document.save(temp.toFile());
+                try (var channel = FileChannel.open(temp, StandardOpenOption.WRITE)) {
+                    channel.force(true);
+                }
+            });
+            documents.invalidate(file);
         });
+    }
+
+    private void releasePublication(Path entry, Map<File, Map<String, PlayerProfile>> byFile) {
+        synchronized (io) {
+            publications.remove(entry);
+            byFile.forEach((file, snapshots) -> {
+                var buffered = accepted.get(file);
+                if (buffered != null) {
+                    snapshots.forEach((type, snapshot) -> buffered.remove(type, snapshot));
+                    if (buffered.isEmpty()) {
+                        accepted.remove(file);
+                    }
+                }
+            });
+        }
     }
 
     @Override
@@ -89,7 +220,7 @@ final class FlatFileProfileStorage implements ProfileStorage {
             File file = profileFile(ProfileKey.fromPlayerProfile(snapshot).scope());
             byFile.computeIfAbsent(file, ignored -> new ArrayList<>()).add(snapshot);
         }
-        return io.queueFilesAction(byFile.keySet().toArray(File[]::new), () -> {
+        return queueProfileEdit(byFile.keySet().toArray(File[]::new), () -> {
             var changed = new LinkedHashMap<File, FileConfiguration>();
             byFile.forEach((file, profiles) -> {
                 FileConfiguration document = readDocumentOrNew(file);
@@ -110,6 +241,26 @@ final class FlatFileProfileStorage implements ProfileStorage {
         });
     }
 
+    private CompletableFuture<Void> queueProfileEdit(File[] paths, Runnable edit) {
+        synchronized (io) {
+            for (var path : paths) {
+                accepted.remove(path);
+            }
+            var queued = io.queueFilesAction(paths, edit);
+            for (var path : paths) {
+                ordinaryEdits.put(path, queued);
+            }
+            queued.whenComplete((ignored, failure) -> {
+                synchronized (io) {
+                    for (var path : paths) {
+                        ordinaryEdits.remove(path, queued);
+                    }
+                }
+            });
+            return queued;
+        }
+    }
+
     @Override
     public CompletableFuture<List<String>> listProfileTypes(ProfileScope scope) {
         File file = profileFile(scope);
@@ -122,7 +273,7 @@ final class FlatFileProfileStorage implements ProfileStorage {
     @Override
     public CompletableFuture<Void> deleteProfiles(ProfileScope scope, List<ProfileType> types) {
         File file = profileFile(scope);
-        return io.queueFileAction(file, () -> {
+        return queueProfileEdit(new File[]{file}, () -> {
             var document = readDocument(file);
             if (document == null || types.stream().noneMatch(type -> document.contains(type.getName()))) {
                 return;
@@ -139,7 +290,7 @@ final class FlatFileProfileStorage implements ProfileStorage {
     @Override
     public CompletableFuture<Void> deleteScope(ProfileScope scope) {
         File file = profileFile(scope);
-        return io.queueFileAction(file, () -> deleteDocument(file));
+        return queueProfileEdit(new File[]{file}, () -> deleteDocument(file));
     }
 
     @Override
@@ -149,7 +300,7 @@ final class FlatFileProfileStorage implements ProfileStorage {
         if (source.equals(target)) {
             return CompletableFuture.completedFuture(null);
         }
-        return io.queueFilesAction(new File[]{source, target}, () -> {
+        return queueProfileEdit(new File[]{source, target}, () -> {
             FileConfiguration sourceDocument = readDocumentOrNew(source);
             FileConfiguration targetDocument = readDocumentOrNew(target);
             boolean changed = false;
@@ -177,7 +328,7 @@ final class FlatFileProfileStorage implements ProfileStorage {
         if (source.equals(target)) {
             return CompletableFuture.completedFuture(null);
         }
-        return io.queueFilesAction(new File[]{source, target}, () -> {
+        return queueProfileEdit(new File[]{source, target}, () -> {
             if (readDocument(source) != null) {
                 atomicWrite(target, temp -> Files.copy(source.toPath(), temp, StandardCopyOption.REPLACE_EXISTING));
                 documents.invalidate(target);
@@ -192,19 +343,26 @@ final class FlatFileProfileStorage implements ProfileStorage {
         }
         // Lists are obtained on a worker. Then reserve both paths of every move in the file queue.
         return CompletableFuture.supplyAsync(() -> findNameMoves(oldName, newName), io.getExecutor())
-                .thenCompose(moves -> io.queueFilesAction(
+                .thenCompose(moves -> queueProfileEdit(
                         moves.stream().flatMap(move -> java.util.stream.Stream.of(move.from(), move.to())).toArray(File[]::new),
                         () -> moveProfiles(moves)));
     }
 
     private List<NameMove> findNameMoves(String oldName, String newName) {
-        var moves = new ArrayList<NameMove>();
+        var moves = new java.util.LinkedHashSet<NameMove>();
+        var oldFileName = files.legacyGlobalProfile(oldName).getName();
+        var newFileName = files.legacyGlobalProfile(newName).getName();
+        synchronized (io) {
+            publications.values().stream().flatMap(Set::stream)
+                    .filter(file -> file.getName().equals(oldFileName))
+                    .forEach(file -> moves.add(new NameMove(file, new File(file.getParentFile(), newFileName))));
+        }
         for (var type : ContainerType.values()) {
             for (String name : files.listContainers(type)) {
                 moves.add(new NameMove(files.playerProfile(type, name, oldName), files.playerProfile(type, name, newName)));
             }
         }
-        return moves;
+        return List.copyOf(moves);
     }
 
     private void moveProfiles(List<NameMove> moves) {
@@ -392,7 +550,7 @@ final class FlatFileProfileStorage implements ProfileStorage {
         }
     }
 
-    private static FileConfiguration readDocument(File file) {
+    private static JsonConfiguration readDocument(File file) {
         if (!fileExists(file)) {
             return null;
         }
@@ -408,8 +566,8 @@ final class FlatFileProfileStorage implements ProfileStorage {
         }
     }
 
-    private static FileConfiguration readDocumentOrNew(File file) {
-        FileConfiguration document = readDocument(file);
+    private static JsonConfiguration readDocumentOrNew(File file) {
+        JsonConfiguration document = readDocument(file);
         return document == null ? new JsonConfiguration() : document;
     }
 

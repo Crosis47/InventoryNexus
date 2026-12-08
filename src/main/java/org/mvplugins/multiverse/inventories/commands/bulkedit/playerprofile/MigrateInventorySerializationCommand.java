@@ -27,6 +27,7 @@ import static org.mvplugins.multiverse.inventories.internal.locale.message.Messa
 
 @Service
 final class MigrateInventorySerializationCommand extends InventoriesCommand {
+    private static final String PERMISSION = "inventorynexus.bulkedit";
 
     private final CommandQueueManager commandQueueManager;
     private final ProfileDataSource profileDataSource;
@@ -44,17 +45,17 @@ final class MigrateInventorySerializationCommand extends InventoriesCommand {
     }
 
     @Subcommand("bulkedit migrate inventory-serialization nbt")
-    @CommandPermission("inventorynexus.bulkedit")
+    @CommandPermission(PERMISSION)
     void onNbtCommand(MVCommandIssuer issuer) {
-        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
+        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer, PERMISSION)
                 .prompt(Message.of(MVInvi18n.BULKEDIT_PLAYERPROFILE_MIGRATEINVENTORYSERIALIZATION_NBT_CONFIRMPROMPT))
                 .action(() -> doMigration(issuer, true)));
     }
 
     @Subcommand("bulkedit migrate inventory-serialization bukkit")
-    @CommandPermission("inventorynexus.bulkedit")
+    @CommandPermission(PERMISSION)
     void onBukkitCommand(MVCommandIssuer issuer) {
-        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
+        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer, PERMISSION)
                 .prompt(Message.of(MVInvi18n.BULKEDIT_PLAYERPROFILE_MIGRATEINVENTORYSERIALIZATION_BUKKIT_CONFIRMPROMPT))
                 .action(() -> doMigration(issuer, false)));
     }

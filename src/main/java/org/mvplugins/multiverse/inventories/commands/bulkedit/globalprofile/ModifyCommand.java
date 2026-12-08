@@ -24,6 +24,7 @@ import static org.mvplugins.multiverse.inventories.internal.locale.message.Messa
 
 @Service
 final class ModifyCommand extends InventoriesCommand {
+    private static final String PERMISSION = "inventorynexus.bulkedit";
 
     private final CommandQueueManager commandQueueManager;
     private final ProfileDataSource profileDataSource;
@@ -35,7 +36,7 @@ final class ModifyCommand extends InventoriesCommand {
     }
 
     @Subcommand("bulkedit globalprofile modify")
-    @CommandPermission("inventorynexus.bulkedit")
+    @CommandPermission(PERMISSION)
     @CommandCompletion("load-on-login|last-world @empty @mvinvplayernames")
     @Syntax("<property> <value> <players>")
     void onCommand(
@@ -50,7 +51,7 @@ final class ModifyCommand extends InventoriesCommand {
             @Syntax("<players>")
             GlobalProfileKey[] profileKeys
     ) {
-        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
+        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer, PERMISSION)
                 .prompt(Message.of(MVInvi18n.BULKEDIT_GLOBALPROFILE_MODIFY_CONFIRMPROMPT,
                         replace("{property}").with(property),
                         replace("{value}").with(value),

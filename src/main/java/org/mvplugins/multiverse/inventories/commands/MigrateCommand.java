@@ -22,6 +22,7 @@ import static org.mvplugins.multiverse.inventories.internal.locale.message.Messa
 
 @Service
 final class MigrateCommand extends InventoriesCommand {
+    private static final String PERMISSION = "inventorynexus.migrate";
 
     private static final String IMPORTER_DOWNLOAD_URL = "https://modrinth.com/project/multiverse-inventoriesimporter/";
     private static final String IMPORTER_LEARN_MORE_URL = "https://mvplugins.org/inventories/how-to/import-playerdata/";
@@ -40,7 +41,7 @@ final class MigrateCommand extends InventoriesCommand {
 
     @Subcommand("migrate")
     @Syntax("<MultiInv|WorldInventories|PerWorldInventory>")
-    @CommandPermission("inventorynexus.migrate")
+    @CommandPermission(PERMISSION)
     @CommandCompletion("@dataimporters")
     @Description("Import inventories from MultiInv/WorldInventories/PerWorldInventory plugin.")
     void onMigrateCommand(
@@ -64,7 +65,7 @@ final class MigrateCommand extends InventoriesCommand {
                         issuer.sendError(MVInvi18n.MIGRATE_PLUGINNOTENABLED, replace("{plugin}").with(pluginName));
                         return;
                     }
-                    commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
+                    commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer, PERMISSION)
                             .prompt(Message.of(MVInvi18n.MIGRATE_CONFIRMPROMPT, replace("{plugin}").with(pluginName)))
                             .action(() -> doDataImport(issuer, dataImporter)));
                 });

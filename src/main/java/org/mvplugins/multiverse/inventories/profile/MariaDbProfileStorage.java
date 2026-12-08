@@ -482,8 +482,20 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
             }
         } catch (SQLException error) {
             // Driver messages may include account details. SQL state and code remain safe to report.
-            throw new IllegalStateException("MariaDB could not " + operation + " (SQL state " + error.getSQLState()
+            throw new SqlOperationFailure(operation, error);
+        }
+    }
+
+    static final class SqlOperationFailure extends IllegalStateException {
+        final boolean retryable;
+
+        SqlOperationFailure(String operation, SQLException error) {
+            super("MariaDB could not " + operation + " (SQL state " + error.getSQLState()
                     + ", code " + error.getErrorCode() + ")");
+            String state = error.getSQLState();
+            retryable = error instanceof java.sql.SQLTransientException || error instanceof java.sql.SQLRecoverableException
+                    || (state != null && (state.startsWith("08") || state.startsWith("40")))
+                    || error.getErrorCode() == 1205 || error.getErrorCode() == 1213;
         }
     }
 

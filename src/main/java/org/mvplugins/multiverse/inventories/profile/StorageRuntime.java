@@ -23,12 +23,15 @@ import java.util.concurrent.CompletableFuture;
 public final class StorageRuntime implements AutoCloseable {
 
     private static final String ACTIVE_MARKER = "mariadb-active.id";
+    private static final String JSON_JOURNAL = "json-journal";
 
+    private final FlatFileProfileStorage json;
     private final MariaDbLiveStorage mariaDb;
     private final URLClassLoader driver;
     private final HistoryStore history;
 
-    private StorageRuntime(MariaDbLiveStorage mariaDb, URLClassLoader driver, HistoryStore history) {
+    private StorageRuntime(FlatFileProfileStorage json, MariaDbLiveStorage mariaDb, URLClassLoader driver, HistoryStore history) {
+        this.json = json;
         this.mariaDb = mariaDb;
         this.driver = driver;
         this.history = history;
@@ -39,7 +42,7 @@ public final class StorageRuntime implements AutoCloseable {
             return true;
         }
         Path directory = plugin.getDataFolder().toPath();
-        return List.of(ACTIVE_MARKER, "mariadb-setup.id", "mariadb-journal", InventoriesConfig.CONFIG_FILENAME,
+        return List.of(ACTIVE_MARKER, "mariadb-setup.id", "mariadb-journal", JSON_JOURNAL, InventoriesConfig.CONFIG_FILENAME,
                         "groups.yml", "playernames.json", "worlds", "groups", "players").stream()
                 .anyMatch(name -> !Files.notExists(directory.resolve(name)));
     }
@@ -62,8 +65,9 @@ public final class StorageRuntime implements AutoCloseable {
             if (Files.exists(directory.resolve(ACTIVE_MARKER))) {
                 throw new IllegalStateException("This folder has switched to MariaDB. Restore a coordinated backup before returning to JSON.");
             }
+            CompletableFuture.runAsync(() -> flat.openJournal(directory.resolve(JSON_JOURNAL), plugin.getLogger())).join();
             locator.bindInstance(ProfileStorage.class, flat);
-            return new StorageRuntime(null, null, null);
+            return new StorageRuntime(flat, null, null, null);
         }
         if (!backend.equals("mariadb")) {
             throw new IllegalArgumentException("Unknown InventoryNexus storage type " + backend);
@@ -101,6 +105,10 @@ public final class StorageRuntime implements AutoCloseable {
             }
             DatabaseState source = null;
             if (initialize) {
+                Path jsonJournal = directory.resolve(JSON_JOURNAL);
+                if (!Files.notExists(jsonJournal)) {
+                    flat.openJournal(jsonJournal, plugin.getLogger());
+                }
                 source = flat.exportForMariaDb();
                 if (setup.equals("initialize") && (!source.profiles().isEmpty() || !source.globals().isEmpty() || !source.names().isEmpty())) {
                     throw new IllegalStateException("Existing JSON data requires storage.mariadb.setup: import-json");
@@ -125,7 +133,7 @@ public final class StorageRuntime implements AutoCloseable {
                 plugin.getLogger().info("Verified MariaDB cutover with " + source.profiles().size() + " profile records, "
                         + source.globals().size() + " global records, and " + source.names().size() + " indexed names.");
             }
-            return new StorageRuntime(live, driver, history);
+            return new StorageRuntime(null, live, driver, history);
         } catch (IOException | RuntimeException | LinkageError error) {
             try {
                 if (history != null) {
@@ -207,6 +215,8 @@ public final class StorageRuntime implements AutoCloseable {
     public void checkHealthy() {
         if (mariaDb != null) {
             mariaDb.checkHealthy();
+        } else {
+            json.checkJournalCapacity();
         }
     }
 
@@ -217,7 +227,7 @@ public final class StorageRuntime implements AutoCloseable {
     }
 
     public String status() {
-        return mariaDb == null ? "JSON" : mariaDb.status();
+        return mariaDb == null ? "JSON | pending writes " + json.pendingPublications() : mariaDb.status();
     }
 
     @Override

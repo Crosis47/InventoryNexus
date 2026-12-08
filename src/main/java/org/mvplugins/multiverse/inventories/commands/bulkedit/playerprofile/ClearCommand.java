@@ -23,6 +23,7 @@ import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
 @Service
 final class ClearCommand extends BulkEditCommand {
+    private static final String PERMISSION = "inventorynexus.bulkedit";
 
     private final CommandQueueManager commandQueueManager;
     private final IncludeGroupsWorldsFlag flags;
@@ -39,7 +40,7 @@ final class ClearCommand extends BulkEditCommand {
     }
 
     @Subcommand("bulkedit playerprofile clear")
-    @CommandPermission("inventorynexus.bulkedit")
+    @CommandPermission(PERMISSION)
     @CommandCompletion("@mvinvplayernames @mvinvcontainerkeys @mvinvprofiletypes:multiple @flags:groupName=" + IncludeGroupsWorldsFlag.NAME)
     @Syntax("<players> <groups/worlds> [profile-type] [--include-groups-worlds]")
     void onCommand(
@@ -70,7 +71,7 @@ final class ClearCommand extends BulkEditCommand {
 
         outputActionSummary(issuer, bulkEditAction);
 
-        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer)
+        commandQueueManager.addToQueue(CommandQueuePayload.issuer(issuer, PERMISSION)
                 .prompt(Message.of(MVInvi18n.BULKEDIT_PLAYERPROFILE_CLEAR_CONFIRMPROMPT))
                 .action(() -> runBulkEditAction(issuer, bulkEditAction)));
     }

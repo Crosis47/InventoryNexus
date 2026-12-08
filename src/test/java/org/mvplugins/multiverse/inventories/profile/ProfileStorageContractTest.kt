@@ -2,14 +2,18 @@ package org.mvplugins.multiverse.inventories.profile
 
 import org.bukkit.GameMode
 import org.bukkit.Material
+import org.bukkit.event.EventHandler
+import org.bukkit.event.Listener
 import org.bukkit.inventory.ItemStack
 import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
+import org.mvplugins.multiverse.inventories.event.GameModeChangeShareHandlingEvent
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey
 import org.mvplugins.multiverse.inventories.profile.key.ProfileScope
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes
 import org.mvplugins.multiverse.inventories.share.Sharables
@@ -62,12 +66,25 @@ class ProfileStorageContractTest : TestWithMockBukkit() {
     }
 
     @Test
-    fun `queued JSON I O expires before the destination can replace live values`() {
+    fun `warm mode switches and return reads proceed while JSON publications are queued`() {
         val config = serviceLocator.getService(InventoriesConfig::class.java)
         config.enableGamemodeShareHandling = true
         val player = server.addPlayer("QueueCustody")
         val file = path("worlds/${player.world.name}/${player.name}.json").toFile()
         val io = serviceLocator.getService(AsyncFileIO::class.java)
+        val source = ProfileKey.of(ContainerType.WORLD, player.world.name, ProfileTypes.SURVIVAL, player)
+        data.getPlayerProfile(source).join()
+        data.getPlayerProfile(source.forProfileType(ProfileTypes.CREATIVE)).join()
+        var firstSwitch = true
+        server.pluginManager.registerEvents(object : Listener {
+            @EventHandler
+            fun onShare(event: GameModeChangeShareHandlingEvent) {
+                if (firstSwitch) {
+                    firstSwitch = false
+                    Thread.sleep(60)
+                }
+            }
+        }, multiverseInventories)
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val preceding = io.queueFileAction(file) {
@@ -81,6 +98,11 @@ class ProfileStorageContractTest : TestWithMockBukkit() {
             player.gameMode = GameMode.CREATIVE
             val elapsed = (System.nanoTime() - start) / 1_000_000.0
             println("Queued JSON mode event took $elapsed ms on the server thread")
+            assertEquals(GameMode.CREATIVE, player.gameMode)
+            assertTrue(player.inventory.getItem(0)?.isEmpty != false)
+            assertTrue(DatabaseJournal(path("json-journal")).entries().isNotEmpty())
+            assertFalse(file.exists())
+            player.gameMode = GameMode.SURVIVAL
             assertEquals(GameMode.SURVIVAL, player.gameMode)
             assertEquals(3, player.inventory.getItem(0)?.amount)
             assertFalse(preceding.isDone)
@@ -88,6 +110,51 @@ class ProfileStorageContractTest : TestWithMockBukkit() {
             release.countDown()
             preceding.join()
         }
+        io.queueFileAction(file) {}.get(5, TimeUnit.SECONDS)
+        assertTrue(file.exists())
+    }
+
+    @Test
+    fun `confirmed JSON checkpoints retry beside current reads`() {
+        val scope = world("retry-queue")
+        val storage = serviceLocator.getService(FlatFileProfileStorage::class.java)
+        val key = scope.forProfileType(ProfileTypes.SURVIVAL)
+        val target = path("worlds/retry-queue/StorageTest.json")
+        Files.createDirectories(target)
+        val snapshot = PlayerProfile.newProfile(key).apply { set(Sharables.HEALTH, 8.0) }
+        val io = serviceLocator.getService(AsyncFileIO::class.java)
+
+        storage.checkpointProfiles(listOf(snapshot)).join()
+        val published = io.queueFileAction(target.toFile()) {}
+        try {
+            assertEquals(8.0, storage.readProfile(key).get(2, TimeUnit.SECONDS).orElseThrow().get(Sharables.HEALTH))
+            assertFailsWith<java.util.concurrent.TimeoutException> { published.get(250, TimeUnit.MILLISECONDS) }
+            assertEquals(1, DatabaseJournal(path("json-journal")).entries().size)
+        } finally {
+            Files.delete(target)
+        }
+        published.get(5, TimeUnit.SECONDS)
+        assertEquals(8.0, savedHealth(scope))
+        assertTrue(DatabaseJournal(path("json-journal")).entries().isEmpty())
+    }
+
+    @Test
+    fun `JSON startup replays journal records and preserves unfamiliar fields`() {
+        val scope = world("replay-queue")
+        fixture("worlds/replay-queue/StorageTest.json", """{"SURVIVAL":{"stats":{"hp":"4.0","other":3},"unknown":"kept"}}""")
+        val key = scope.forProfileType(ProfileTypes.SURVIVAL)
+        val directory = path("json-journal")
+        val journal = DatabaseJournal(directory)
+        val row = DatabaseState.ProfileEdit(DatabaseState.Key.of(scope, key.profileType.name),
+            PlayerProfileJsonSerializer.encodeRecord(mapOf("stats" to mapOf("hp" to "8.0"))))
+        journal.append(DatabaseState.Edit(listOf(row), emptyList(), mapOf(owner.playerUUID to owner.playerName)))
+
+        serviceLocator.getService(FlatFileProfileStorage::class.java).openJournal(directory, multiverseInventories.logger)
+        assertEquals(8.0, savedHealth(scope))
+        val document = Files.readString(path("worlds/replay-queue/StorageTest.json"))
+        assertTrue(document.contains("other"))
+        assertTrue(document.contains("kept"))
+        assertTrue(journal.entries().isEmpty())
     }
 
     @BeforeTest

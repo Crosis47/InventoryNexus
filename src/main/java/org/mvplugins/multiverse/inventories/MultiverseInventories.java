@@ -37,6 +37,7 @@ import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.util.ItemStackConverter;
+import org.mvplugins.multiverse.inventories.util.FutureNow;
 import org.mvplugins.multiverse.inventories.util.Perm;
 import org.mvplugins.multiverse.inventories.util.RespawnLocation;
 
@@ -237,8 +238,8 @@ public class MultiverseInventories extends JavaPlugin {
                 getLogger().log(Level.SEVERE, "Could not start the shutdown save for " + player.getName(), failure);
             }
         }
-        CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new)).join();
-        cleanUp("drain pending quit saves", () -> getService(PlayerInventoryCheckpoints.class).drainQuitSaves().join());
+        cleanUp("drain shutdown saves", () -> FutureNow.get(CompletableFuture.allOf(writes.toArray(CompletableFuture[]::new))));
+        cleanUp("drain pending quit saves", () -> FutureNow.get(getService(PlayerInventoryCheckpoints.class).drainQuitSaves()));
     }
 
     private void registerOptionalIntegrations() {

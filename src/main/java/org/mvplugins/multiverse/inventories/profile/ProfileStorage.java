@@ -27,6 +27,11 @@ interface ProfileStorage {
         return CompletableFuture.allOf(snapshots.stream().map(this::writeProfile).toArray(CompletableFuture[]::new));
     }
 
+    /** Confirms custody of outgoing inventory. Publication may continue behind this acknowledgment. */
+    default CompletableFuture<Void> checkpointProfiles(List<PlayerProfile> snapshots) {
+        return writeProfiles(snapshots);
+    }
+
     CompletableFuture<List<String>> listProfileTypes(ProfileScope scope);
 
     CompletableFuture<Void> deleteProfiles(ProfileScope scope, List<ProfileType> types);

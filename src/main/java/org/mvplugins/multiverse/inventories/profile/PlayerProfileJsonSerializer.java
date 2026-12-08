@@ -51,18 +51,6 @@ final class PlayerProfileJsonSerializer {
     static Map<String, Object> serialize(PlayerProfile playerProfile, Map<String, Object> previous) {
         Map<String, Object> playerData = new LinkedHashMap<>();
         Map<String, Object> jsonStats = new LinkedHashMap<>();
-        for (var entry : previous.entrySet()) {
-            if (entry.getKey().equalsIgnoreCase(DataStrings.PLAYER_STATS)) {
-                readStats(entry.getValue()).forEach((tag, value) -> {
-                    String key = tag.toString();
-                    if (ProfileEntry.lookup(true, key) == null) {
-                        jsonStats.put(key, value);
-                    }
-                });
-            } else if (ProfileEntry.lookup(false, entry.getKey()) == null) {
-                playerData.put(entry.getKey(), entry.getValue());
-            }
-        }
 
         for (var entry : playerProfile.getData().entrySet()) {
             Sharable sharable = entry.getKey();
@@ -90,6 +78,30 @@ final class PlayerProfileJsonSerializer {
             playerData.put(DataStrings.PLAYER_STATS, jsonStats);
         }
 
+        return previous.isEmpty() ? playerData : mergeStored(previous, playerData);
+    }
+
+    /** Replaces the known fields and retains fields this version does not handle. */
+    static Map<String, Object> mergeStored(Map<String, Object> previous, Map<String, Object> replacement) {
+        Map<String, Object> playerData = new LinkedHashMap<>();
+        Map<String, Object> jsonStats = new LinkedHashMap<>();
+        for (var entry : previous.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(DataStrings.PLAYER_STATS)) {
+                readStats(entry.getValue()).forEach((tag, value) -> {
+                    String key = tag.toString();
+                    if (ProfileEntry.lookup(true, key) == null) {
+                        jsonStats.put(key, value);
+                    }
+                });
+            } else if (ProfileEntry.lookup(false, entry.getKey()) == null) {
+                playerData.put(entry.getKey(), entry.getValue());
+            }
+        }
+        playerData.putAll(replacement);
+        readStats(playerData.remove(DataStrings.PLAYER_STATS)).forEach((key, value) -> jsonStats.put(key.toString(), value));
+        if (!jsonStats.isEmpty()) {
+            playerData.put(DataStrings.PLAYER_STATS, jsonStats);
+        }
         return playerData;
     }
 

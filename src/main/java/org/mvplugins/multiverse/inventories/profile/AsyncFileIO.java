@@ -13,6 +13,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 @Service
@@ -37,12 +38,38 @@ final class AsyncFileIO {
     }
 
     synchronized <T> CompletableFuture<T> queueFiles(File[] files, Supplier<T> action) {
+        return enqueue(files, () -> CompletableFuture.completedFuture(action.get()));
+    }
+
+    synchronized CompletableFuture<Void> queuePublication(File[] files, Runnable publish, Consumer<RuntimeException> onRetry) {
+        return enqueue(files, () -> {
+            var completed = new CompletableFuture<Void>();
+            publishWithRetry(publish, onRetry, 100, completed);
+            return completed;
+        });
+    }
+
+    private void publishWithRetry(Runnable publish, Consumer<RuntimeException> onRetry, long delayMillis,
+                                  CompletableFuture<Void> completed) {
+        try {
+            publish.run();
+            completed.complete(null);
+        } catch (RuntimeException failure) {
+            if (delayMillis == 100) {
+                onRetry.accept(failure);
+            }
+            var delay = CompletableFuture.delayedExecutor(delayMillis, TimeUnit.MILLISECONDS, executor);
+            delay.execute(() -> publishWithRetry(publish, onRetry, Math.min(5000, delayMillis * 2), completed));
+        }
+    }
+
+    private <T> CompletableFuture<T> enqueue(File[] files, Supplier<CompletableFuture<T>> action) {
         var paths = Arrays.stream(files).map(file -> file.toPath().toAbsolutePath().normalize()).distinct().toList();
         var preceding = paths.stream().map(fileTails::get).filter(tail -> tail != null)
                 .distinct().toArray(CompletableFuture[]::new);
         // Starting after all prior operations avoids blocked worker threads and lock-order cycles for two-file edits.
         var result = CompletableFuture.allOf(preceding).handle((ignored, previousFailure) -> null)
-                .thenApplyAsync(ignored -> action.get(), executor);
+                .thenComposeAsync(ignored -> action.get(), executor);
         paths.forEach(path -> fileTails.put(path, result));
         result.whenComplete((ignored, failure) -> {
             synchronized (this) {

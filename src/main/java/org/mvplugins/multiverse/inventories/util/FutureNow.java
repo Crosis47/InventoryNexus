@@ -14,15 +14,27 @@ public final class FutureNow {
     }
 
     public static <T> T before(CompletableFuture<T> future, long deadline) {
-        requireTimeBefore(deadline);
-        T result = await(future, deadline - System.nanoTime());
-        requireTimeBefore(deadline);
-        return result;
+        return await(future, deadline - System.nanoTime());
     }
 
-    public static void requireTimeBefore(long deadline) {
-        if (System.nanoTime() - deadline >= 0) {
-            throw new java.util.concurrent.CompletionException("Profile operation exceeded the wait timeout", new TimeoutException());
+    /** Shares a limit across blocking reads while allowing completed operations to be consumed immediately. */
+    public static final class ReadBudget {
+        private long remainingNanos;
+
+        public ReadBudget(long milliseconds) {
+            remainingNanos = TimeUnit.MILLISECONDS.toNanos(milliseconds);
+        }
+
+        public <T> T get(CompletableFuture<T> future) {
+            if (future.isDone()) {
+                return await(future, 0);
+            }
+            long started = System.nanoTime();
+            try {
+                return await(future, remainingNanos);
+            } finally {
+                remainingNanos -= System.nanoTime() - started;
+            }
         }
     }
 

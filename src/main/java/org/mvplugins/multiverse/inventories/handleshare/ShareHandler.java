@@ -23,7 +23,6 @@ import org.mvplugins.multiverse.inventories.util.FutureNow;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Abstract class for handling sharing of data between worlds and game modes.
@@ -81,8 +80,7 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
         }
         logAffectedProfilesCount();
         var storage = inventories.getStorageRuntime();
-        // Reserve part of a 50 ms tick for Paper and the other handlers on this event.
-        long deadline = startTime + TimeUnit.MILLISECONDS.toNanos(25);
+        var readBudget = new FutureNow.ReadBudget(25);
         try {
             storage.checkHealthy();
             var reads = affectedProfiles.getReadProfiles().stream().filter(profile -> !profile.getShares().isEmpty()).toList();
@@ -101,17 +99,20 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
                 return outgoing.thenCompose(profiles -> storage.saveOutgoingProfiles(profileDataStore, profiles))
                         .thenApply(ignored -> ShareTransitionOutcome.APPLIED);
             }
-            FutureNow.before(CompletableFuture.allOf(incoming.toArray(CompletableFuture[]::new)), deadline);
-            var snapshots = FutureNow.before(outgoing, deadline);
+            readBudget.get(CompletableFuture.allOf(incoming.toArray(CompletableFuture[]::new)));
+            var snapshots = readBudget.get(outgoing);
             if (!incoming.isEmpty() && (this instanceof GameModeShareHandler || this instanceof WorldChangeShareHandler)) {
                 inventories.getServiceLocator().getService(PlayerInventoryCheckpoints.class).beforeProfileSwitch(player);
             }
             if (!snapshots.isEmpty()) {
-                FutureNow.requireTimeBefore(deadline);
-                var accepted = storage.saveOutgoingProfiles(profileDataStore, snapshots);
-                FutureNow.before(accepted, deadline);
+                // The provider confirms local recovery before its background publication starts.
+                var checkpoint = storage.saveOutgoingProfiles(profileDataStore, snapshots);
+                if (!checkpoint.isDone()) {
+                    throw new IllegalStateException("The profile checkpoint did not confirm local recovery");
+                }
+                checkpoint.join();
             }
-            updatePlayer(reads, incoming.stream().map(CompletableFuture::join).toList(), deadline);
+            updatePlayer(reads, incoming.stream().map(CompletableFuture::join).toList());
             return CompletableFuture.completedFuture(ShareTransitionOutcome.APPLIED);
         } catch (RuntimeException error) {
             throw new ProfileLoadException(player.getName(), error);
@@ -146,7 +147,7 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
         return profileDataSnapshot;
     }
 
-    private void updatePlayer(List<PersistingProfile> reads, List<PlayerProfile> incoming, long deadline) {
+    private void updatePlayer(List<PersistingProfile> reads, List<PlayerProfile> incoming) {
         if (incoming.isEmpty()) {
             return;
         }
@@ -155,7 +156,6 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
                 Sharables.OFF_HAND, Sharables.ENDER_CHEST);
         inventoryShares.forEach(share -> share.getHandler().updateProfile(retained, player));
         var rollback = retained.snapshotForStorage();
-        FutureNow.requireTimeBefore(deadline);
         playerShareHandlingState.setPlayerAffectedProfiles(player, affectedProfiles);
         try {
             var loaded = incoming.iterator();

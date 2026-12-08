@@ -7,6 +7,8 @@ import org.jetbrains.annotations.Nullable;
 import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
 import org.mvplugins.multiverse.inventories.internal.locale.message.Message;
 
+import java.util.Objects;
+
 /**
  * Represents a single command used in {@link CommandQueueManager} for confirming before running potentially
  * dangerous action.
@@ -17,23 +19,36 @@ public class CommandQueuePayload {
      * Creates a new {@link CommandQueuePayload}
      *
      * @param issuer    The issuer of the command
+     * @param permission The originating command's required permission
      * @return The new {@link CommandQueuePayload}
      */
-    public static CommandQueuePayload issuer(@NotNull MVCommandIssuer issuer) {
-        return new CommandQueuePayload(issuer);
+    public static CommandQueuePayload issuer(@NotNull MVCommandIssuer issuer, @NotNull String permission) {
+        return new CommandQueuePayload(issuer, permission);
     }
 
     private static final String DEFAULT_PROMPT_MESSAGE = "The command you are trying to run is deemed dangerous."; // todo: localize
 
     private final MVCommandIssuer issuer;
+    private final String permission;
     private String otp;
     private Runnable action = () -> {};
     private Message prompt = Message.of(DEFAULT_PROMPT_MESSAGE);
     private BukkitTask expireTask;
 
-    protected CommandQueuePayload(@NotNull MVCommandIssuer issuer) {
+    private CommandQueuePayload(MVCommandIssuer issuer, String permission) {
         this.otp = String.valueOf(ACFUtil.rand(100, 999));
         this.issuer = issuer;
+        this.permission = Objects.requireNonNull(permission);
+    }
+
+    boolean isAuthorized(MVCommandIssuer confirmingIssuer) {
+        return confirmingIssuer.getManager().hasPermission(confirmingIssuer, permission);
+    }
+
+    void avoidOtp(String replacedOtp) {
+        while (otp.equals(replacedOtp)) {
+            otp = String.valueOf(ACFUtil.rand(100, 999));
+        }
     }
 
     /**

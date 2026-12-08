@@ -328,9 +328,6 @@ public enum MVCorei18n implements MessageKeyProvider {
     WORLDCREATOR_BUKKITCREATIONFAILED,
 
     // queue command result
-    QUEUECOMMAND_NOCOMMANDINQUEUE,
-    QUEUECOMMAND_INVALIDOTP,
-    QUEUECOMMAND_COMMANDEXECUTIONERROR,
 
     // content display messages
     CONTENTDISPLAY_NOCONTENT,

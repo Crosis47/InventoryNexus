@@ -1,6 +1,7 @@
 package org.mvplugins.multiverse.inventories.profile;
 
 import io.vavr.control.Option;
+import com.dumptruckman.minecraft.util.Logging;
 import jakarta.inject.Inject;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile;
@@ -85,10 +86,14 @@ final class CachedProfileDataSource implements ProfileDataSource {
         for (var snapshot : snapshots) {
             names.observeFirstName(snapshot.getPlayerUUID(), snapshot.getPlayerName());
         }
-        var saved = storage.writeProfiles(snapshots);
-        // A fresh read must queue behind the write, including after a partial JSON failure.
+        var saved = storage.checkpointProfiles(snapshots);
         snapshots.forEach(profile -> cache.clearCacheForProfile(ProfileKey.fromPlayerProfile(profile)));
-        return saved.thenCompose(ignored -> names.saveObservedNames());
+        saved.thenCompose(ignored -> names.saveObservedNames()).whenComplete((ignored, failure) -> {
+            if (failure != null && !saved.isCompletedExceptionally()) {
+                Logging.warning("Could not save the profile name index: %s", failure.getMessage());
+            }
+        });
+        return saved;
     }
 
     @Override
