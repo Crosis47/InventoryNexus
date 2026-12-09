@@ -16,11 +16,16 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.SkullMeta;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
+import org.mvplugins.multiverse.inventories.commands.SeasonalReset;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
 import org.mvplugins.multiverse.inventories.profile.PlayerNamesMapper;
+import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
+import org.mvplugins.multiverse.inventories.profile.key.ContainerKey;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.view.InventoryCommands;
 import org.mvplugins.multiverse.inventories.view.InventoryDataProvider;
 import org.mvplugins.multiverse.inventories.view.ReadOnlyInventoryHolder;
@@ -48,7 +53,9 @@ public final class InventoryAdminMenu {
 
     public static final int ENTRIES_PER_PAGE = 20;
     private static final int BACK = 45;
+    private static final int EXIT = 46;
     private static final int DETAILS = 49;
+    private static final int RESTORE = 51;
     private static final int ENDER_CHEST_BUTTON = 53;
     public static final String HISTORY_PERMISSION = "inventorynexus.history";
     private static final Comparator<Scope> SCOPE_ORDER = Comparator.comparing((Scope scope) -> scope.type() != ContainerType.GROUP)
@@ -60,19 +67,26 @@ public final class InventoryAdminMenu {
     private final PlayerNamesMapper names;
     private final InventoryDataProvider data;
     private final InventoryCommands inventories;
+    private final WorldGroupManager groups;
+    private final SnapshotRestore restoration;
+    private final SeasonalReset seasonalReset;
     private final Map<UUID, Object> requests = new HashMap<>();
     private final Cache<UUID, CompletableFuture<PlayerProfile>> skins = Caffeine.newBuilder()
             .maximumSize(512).expireAfterWrite(Duration.ofMinutes(10)).build();
 
     @Inject
     InventoryAdminMenu(MultiverseInventories plugin, InventoryHistory history, InventoriesConfig config,
-                       PlayerNamesMapper names, InventoryDataProvider data, InventoryCommands inventories) {
+                       PlayerNamesMapper names, InventoryDataProvider data, InventoryCommands inventories,
+                       WorldGroupManager groups, SnapshotRestore restoration, SeasonalReset seasonalReset) {
         this.plugin = plugin;
         this.history = history;
         this.config = config;
         this.names = names;
         this.data = data;
         this.inventories = inventories;
+        this.groups = groups;
+        this.restoration = restoration;
+        this.seasonalReset = seasonalReset;
     }
 
     public void open(Player viewer, MVCommandIssuer issuer) {
@@ -98,6 +112,60 @@ public final class InventoryAdminMenu {
                 issuer.sendError("You do not have permission to view or edit current inventories.");
             }
         });
+        if (Access.RESET.allows(viewer)) {
+            if (seasonalReset.scheduled()) {
+                menu.setItem(13, icon(Material.CLOCK, "Seasonal Reset Scheduled", List.of("Applies at the next full server restart")));
+            } else {
+                menu.setItem(13, icon(Material.TNT, "Seasonal Reset", List.of(seasonalReset.available()
+                        ? "Review the reset for the next server restart" : "Requires active MariaDB storage")));
+                actions.put(13, () -> chooseSeasonalResetOptions(viewer, issuer));
+            }
+        }
+        exit(viewer, menu, actions, 22);
+        viewer.openInventory(menu);
+    }
+
+    private void chooseSeasonalResetOptions(Player viewer, MVCommandIssuer issuer) {
+        if (!Access.RESET.allows(viewer)) {
+            return;
+        }
+        if (!seasonalReset.available()) {
+            issuer.sendError(SeasonalReset.REQUIRES_MARIADB);
+            return;
+        }
+        if (seasonalReset.scheduled()) {
+            open(viewer, issuer);
+            return;
+        }
+        var actions = new HashMap<Integer, Runnable>();
+        var menu = create(viewer, 27, "Seasonal Reset Options", actions, Access.RESET);
+        menu.setItem(11, icon(Material.BOOK, "Keep Advancements", List.of("Retain every player's advancement progress")));
+        actions.put(11, () -> confirmSeasonalReset(viewer, issuer, false));
+        menu.setItem(15, icon(Material.TNT, "Clear Advancements", List.of("Archive and clear progress for all players")));
+        actions.put(15, () -> confirmSeasonalReset(viewer, issuer, true));
+        button(menu, actions, 18, Material.ARROW, "Back to admin", () -> open(viewer, issuer));
+        exit(viewer, menu, actions, 22);
+        viewer.openInventory(menu);
+    }
+
+    private void confirmSeasonalReset(Player viewer, MVCommandIssuer issuer, boolean clearAdvancements) {
+        if (seasonalReset.scheduled()) {
+            open(viewer, issuer);
+            return;
+        }
+        var actions = new HashMap<Integer, Runnable>();
+        var menu = create(viewer, 27, "Confirm Seasonal Reset", actions, Access.RESET);
+        menu.setItem(13, icon(Material.PAPER, "Next Full Server Restart", List.of(
+                "Backs up and clears all InventoryNexus profiles and history",
+                clearAdvancements ? "Archives and clears all server advancement progress" : "Keeps all advancement progress",
+                "Players start with fresh items and stats at world spawn")));
+        button(menu, actions, 11, Material.RED_STAINED_GLASS_PANE, "Schedule Seasonal Reset", () -> {
+            if (seasonalReset.schedule(issuer, clearAdvancements)) {
+                open(viewer, issuer);
+            }
+        });
+        button(menu, actions, 15, Material.ARROW, "Cancel", () -> chooseSeasonalResetOptions(viewer, issuer));
+        exit(viewer, menu, actions, 22);
         viewer.openInventory(menu);
     }
 
@@ -119,18 +187,69 @@ public final class InventoryAdminMenu {
     private void browseCurrentProfiles(Player viewer, MVCommandIssuer issuer, GlobalProfileKey player, Runnable back) {
         boolean selectMode = config.getEnableGamemodeShareHandling();
         request(viewer, data.listProfiles(player), Access.CURRENT, profiles -> {
-            var scopes = new TreeMap<Scope, List<ProfileChoice>>(SCOPE_ORDER);
+            var scoped = new TreeMap<Scope, Map<String, CurrentProfile>>(SCOPE_ORDER);
             for (var profile : profiles) {
-                var scope = new Scope(profile.getContainerType(), profile.getDataName());
-                var mode = profile.getProfileType().getName();
-                var label = selectMode ? scope.name() + " · " + words(mode) : scope.name();
-                scopes.computeIfAbsent(scope, ignored -> new ArrayList<>()).add(new ProfileChoice(mode, previous ->
-                        request(viewer, data.loadProfile(profile), Access.CURRENT, snapshot ->
-                                inventories.showProfile(issuer, viewer, snapshot, player.getPlayerName(), label, previous))));
+                if (ProfileTypes.SPECTATOR.equals(profile.getProfileType())) {
+                    continue;
+                }
+                var recorded = new Scope(profile.getContainerType(), profile.getDataName());
+                var scopes = visibleScopes(recorded);
+                boolean memberWithOwnData = !scopes.contains(recorded) && data.hasWorldOwnedData(profile);
+                for (var scope : scopes) {
+                    var selected = profile.forContainer(ContainerKey.create(scope.type(), scope.name()));
+                    var mode = selected.getProfileType().getName();
+                    var choice = scoped.computeIfAbsent(scope, ignored -> new TreeMap<>())
+                            .computeIfAbsent(mode, ignored -> new CurrentProfile(selected, new ArrayList<>()));
+                    if (memberWithOwnData) {
+                        choice.worlds().add(profile);
+                    }
+                }
             }
-            scopes.values().forEach(choices -> choices.sort(Comparator.comparing(ProfileChoice::name)));
+            var scopes = new TreeMap<Scope, List<ProfileChoice>>(SCOPE_ORDER);
+            scoped.forEach((scope, modes) -> scopes.put(scope, modes.entrySet().stream().map(entry -> {
+                var mode = entry.getKey();
+                var label = selectMode ? scope.name() + " · " + words(mode) : scope.name();
+                var profile = entry.getValue();
+                profile.worlds().sort(Comparator.comparing(ProfileKey::getDataName, String.CASE_INSENSITIVE_ORDER));
+                return new ProfileChoice(mode, previous -> openCurrentProfile(viewer, issuer, player.getPlayerName(),
+                        profile, label, 1, previous));
+            }).toList()));
             showScopes(viewer, player.getPlayerName(), scopes, selectMode, 1, back, Access.CURRENT);
         });
+    }
+
+    private List<Scope> visibleScopes(Scope recorded) {
+        if (recorded.type() == ContainerType.WORLD) {
+            var assigned = groups.getGroupsForWorld(recorded.name());
+            if (!assigned.isEmpty()) {
+                return assigned.stream().map(group -> new Scope(ContainerType.GROUP, group.getName())).toList();
+            }
+        }
+        return List.of(recorded);
+    }
+
+    private void openCurrentProfile(Player viewer, MVCommandIssuer issuer, String player, CurrentProfile selection,
+                                    String label, long page, Runnable back) {
+        var worlds = selection.worlds();
+        if (worlds.size() <= 1) {
+            var key = worlds.isEmpty() ? selection.profile() : worlds.getFirst();
+            openCurrentInventory(viewer, issuer, player, key, label, back);
+            return;
+        }
+        var choices = worlds.stream().skip(offset(page)).limit(ENTRIES_PER_PAGE + 1)
+                .map(world -> new Choice(Material.GRASS_BLOCK, world.getDataName(),
+                        List.of("View inventory in this group world"), () ->
+                        openCurrentInventory(viewer, issuer, player, world, world.getDataName() + " · " + label,
+                                () -> openCurrentProfile(viewer, issuer, player, selection, label, page, back))))
+                .toList();
+        showPage(viewer, label + " · Choose world", "No group worlds on this page.", page, choices,
+                next -> openCurrentProfile(viewer, issuer, player, selection, label, next, back), back, Access.CURRENT);
+    }
+
+    private void openCurrentInventory(Player viewer, MVCommandIssuer issuer, String player, ProfileKey profile,
+                                      String label, Runnable back) {
+        request(viewer, data.loadProfile(profile), Access.CURRENT, snapshot ->
+                inventories.showProfile(issuer, viewer, snapshot, player, label, back));
     }
 
     public void browsePlayers(Player viewer, long page) {
@@ -161,8 +280,13 @@ public final class InventoryAdminMenu {
             var streams = new TreeMap<Scope, Map<String, Set<String>>>(SCOPE_ORDER);
             for (var layout : layouts) {
                 for (var owner : owners(layout.owners())) {
-                    streams.computeIfAbsent(owner.scope(), ignored -> new TreeMap<>())
-                            .computeIfAbsent(selectMode ? owner.profile() : "", ignored -> new HashSet<>()).add(layout.stream());
+                    if (InventoryHistory.isSpectator(owner.profile())) {
+                        continue;
+                    }
+                    for (var scope : visibleScopes(owner.scope())) {
+                        streams.computeIfAbsent(scope, ignored -> new TreeMap<>())
+                                .computeIfAbsent(selectMode ? owner.profile() : "", ignored -> new HashSet<>()).add(layout.stream());
+                    }
                 }
             }
             var scopes = new TreeMap<Scope, List<ProfileChoice>>(SCOPE_ORDER);
@@ -257,6 +381,7 @@ public final class InventoryAdminMenu {
         if (choices.size() > ENTRIES_PER_PAGE) {
             button(menu, actions, 35, Material.ARROW, "Next page", () -> reload.accept(page + 1));
         }
+        exit(viewer, menu, actions, 33);
         viewer.openInventory(menu);
     }
 
@@ -306,6 +431,10 @@ public final class InventoryAdminMenu {
                 return;
             }
             var found = snapshot.get();
+            if (InventoryHistory.isSpectator(found.entry().mode())) {
+                viewer.sendMessage("Spectator snapshots are hidden from the inventory browser.");
+                return;
+            }
             var inventory = HistoryInventory.decode(found.formatVersion(), found.payload());
             Runnable backToList = back == null
                     ? () -> browse(viewer, found.entry().player(), found.entry().name(), 1)
@@ -329,10 +458,66 @@ public final class InventoryAdminMenu {
         copyEquipment(menu, 41, snapshot, CURSOR, 0, "Cursor");
         menu.setItem(DETAILS, icon(Material.PAPER, "Snapshot details", previewDetails(entry)));
         button(menu, actions, BACK, Material.ARROW, "Back to history", back);
+        exit(viewer, menu, actions, EXIT);
+        if (SnapshotRestore.allowed(viewer) && SnapshotRestore.hasCarriedItemsSection(snapshot)) {
+            menu.setItem(RESTORE, icon(Material.RECOVERY_COMPASS, "Restore Inventory",
+                    List.of("Replace captured carried items in the player's current inventory", "Review and confirm before applying")));
+            actions.put(RESTORE, () -> confirmRestore(viewer, entry, snapshot, back));
+        }
         if (snapshot.hasSection(ENDER_CHEST)) {
             button(menu, actions, ENDER_CHEST_BUTTON, Material.ENDER_CHEST, "Ender chest",
                     () -> showEnderChest(viewer, entry, snapshot, back));
         }
+        viewer.openInventory(menu);
+    }
+
+    private void confirmRestore(Player viewer, HistoryStore.Entry entry, HistoryInventory snapshot, Runnable back) {
+        SnapshotRestore.Plan plan;
+        try {
+            plan = restoration.prepare(viewer, entry, snapshot);
+        } catch (RuntimeException error) {
+            viewer.sendMessage(SnapshotRestore.reason(error));
+            return;
+        }
+        Runnable preview = () -> showInventory(viewer, entry, snapshot, back);
+        var actions = new HashMap<Integer, Runnable>();
+        var menu = create(viewer, 27, "Restore Snapshot #" + entry.id(), actions, Access.HISTORY);
+        var sections = plan.sections().stream().map(section -> capitalize(words(section.name()))).toList();
+        menu.setItem(13, icon(Material.PAPER, plan.target().getName() + " · " + plan.world().getName(),
+                List.of("Current mode " + words(plan.mode().name()), "Captured " + entry.capturedAt(),
+                        "Replace " + String.join(", ", sections), "Save a pre-restore snapshot first")));
+        button(menu, actions, 15, Material.ARROW, "Cancel", preview);
+        exit(viewer, menu, actions, 22);
+        button(menu, actions, 11, Material.LIME_STAINED_GLASS_PANE, "Confirm Restore", () -> {
+            actions.remove(11);
+            actions.remove(15);
+            menu.clear(15);
+            menu.setItem(11, icon(Material.CLOCK, "Saving pre-restore snapshot", List.of()));
+            restoration.restore(viewer, plan).whenComplete((result, failure) -> {
+                if (!plugin.isEnabled()) {
+                    return;
+                }
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (!InventoryCommands.sameSession(viewer)) {
+                        return;
+                    }
+                    if (failure != null) {
+                        viewer.sendMessage("Restore stopped. " + SnapshotRestore.reason(failure));
+                    } else {
+                        var status = switch (result.outcome()) {
+                            case UNCHANGED -> "The current inventory already matches the snapshot.";
+                            case APPLIED_LIVE -> "Restored snapshot #" + entry.id() + " to " + plan.target().getName() + ".";
+                            case LIVE_SAVE_DEFERRED -> "Restored snapshot #" + entry.id() + " live. Player-data saving will retry.";
+                            default -> throw new IllegalStateException("Expected a live restore result");
+                        };
+                        viewer.sendMessage(status + " Pre-restore snapshot #" + result.backup() + " was saved.");
+                    }
+                    if (Access.HISTORY.allows(viewer) && viewer.getOpenInventory().getTopInventory() == menu) {
+                        preview.run();
+                    }
+                });
+            });
+        });
         viewer.openInventory(menu);
     }
 
@@ -344,6 +529,7 @@ public final class InventoryAdminMenu {
         }
         menu.setItem(31, icon(Material.PAPER, "Snapshot details", previewDetails(entry)));
         button(menu, actions, 27, Material.ARROW, "Back to inventory", () -> showInventory(viewer, entry, snapshot, back));
+        exit(viewer, menu, actions, 33);
         viewer.openInventory(menu);
     }
 
@@ -413,6 +599,10 @@ public final class InventoryAdminMenu {
         actions.put(slot, action);
     }
 
+    private static void exit(Player viewer, Inventory menu, Map<Integer, Runnable> actions, int slot) {
+        button(menu, actions, slot, Material.BARRIER, "Exit", viewer::closeInventory);
+    }
+
     private static ItemStack icon(Material material, String name, List<String> lore) {
         var item = ItemStack.of(material);
         item.editMeta(meta -> {
@@ -479,8 +669,11 @@ public final class InventoryAdminMenu {
     private record ProfileChoice(String name, Consumer<Runnable> open) {
     }
 
+    private record CurrentProfile(ProfileKey profile, List<ProfileKey> worlds) {
+    }
+
     private enum Access {
-        ADMIN("the admin menu"), HISTORY("inventory history"), CURRENT("current inventory");
+        ADMIN("the admin menu"), HISTORY("inventory history"), CURRENT("current inventory"), RESET("seasonal reset");
 
         private final String description;
 
@@ -493,9 +686,11 @@ public final class InventoryAdminMenu {
                 return false;
             }
             return switch (this) {
-                case ADMIN -> hasCurrentPermission(viewer) || viewer.hasPermission(HISTORY_PERMISSION);
+                case ADMIN -> hasCurrentPermission(viewer) || viewer.hasPermission(HISTORY_PERMISSION)
+                        || viewer.hasPermission(SeasonalReset.PERMISSION);
                 case HISTORY -> viewer.hasPermission(HISTORY_PERMISSION);
                 case CURRENT -> hasCurrentPermission(viewer);
+                case RESET -> viewer.hasPermission(SeasonalReset.PERMISSION);
             };
         }
 

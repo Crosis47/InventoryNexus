@@ -1,5 +1,6 @@
 package org.mvplugins.multiverse.inventories.view
 
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Material
@@ -60,6 +61,19 @@ class InventoryEditorTest : TestWithMockBukkit() {
         assertEquals(5, loaded.data().contents[0].amount)
         assertTrue(source.findPlayerProfile(key.forProfileType(ProfileTypes.SURVIVAL)).join().isEmpty)
         assertTrue(source.findPlayerProfile(ProfileKey.of(ContainerType.WORLD, "archive", ProfileTypes.CREATIVE, target)).join().isEmpty)
+    }
+
+    @Test
+    fun `direct inventory view selects a playable profile while the target is in Spectator`() {
+        serviceLocator.getService(InventoriesConfig::class.java).setEnableGamemodeShareHandling(true).get()
+        val target = server.addPlayer("Target")
+        target.inventory.setItem(0, ItemStack.of(Material.DIAMOND, 4))
+        target.gameMode = GameMode.SPECTATOR
+        target.inventory.setItem(0, ItemStack.of(Material.COAL, 9))
+        val loaded = await(provider.loadKnownWorld(target, target.world.name))
+        assertEquals(ProfileTypes.SURVIVAL, loaded.type())
+        assertEquals(Material.DIAMOND, loaded.data().contents[0]?.type)
+        assertEquals(4, loaded.data().contents[0]?.amount)
     }
 
     @Test
@@ -163,6 +177,8 @@ class InventoryEditorTest : TestWithMockBukkit() {
         val read = Bukkit.createInventory(ReadOnlyInventoryHolder(), 45)
         gui.populateInventoryGUI(read, snap.data(), false)
         val readView = assertNotNull(editor.openInventory(read))
+        assertEquals("Hotbar Slot 2", label(read.getItem(1)))
+        assertEquals("Inventory Slot 1", label(read.getItem(9)))
         val readClick = InventoryClickEvent(readView, InventoryType.SlotType.CONTAINER, 0, ClickType.LEFT, InventoryAction.PICKUP_ALL)
         server.pluginManager.callEvent(readClick)
         assertTrue(readClick.isCancelled)
@@ -179,12 +195,207 @@ class InventoryEditorTest : TestWithMockBukkit() {
         click(0)
         click(41)
         click(36)
+        assertEquals("Hotbar Slot 1", label(edit.getItem(0)))
         assertTrue(editor.itemOnCursor.isEmpty)
         assertTrue(editor.inventory.isEmpty)
         assertEquals(Material.IRON_HELMET, edit.getItem(36)!!.type)
         assertTrue(edit.getItem(41) != null)
         editor.closeInventory()
         assertEquals(Material.IRON_HELMET, target.inventory.helmet!!.type)
+    }
+
+    @Test
+    fun `quantity edits and catalog placements remain in the draft until close`() {
+        val editor = server.addPlayer("Editor")
+        editor.addAttachment(multiverseInventories, InventoryCommands.MODIFY_PERMISSION, true)
+        val target = server.addPlayer("Target")
+        target.inventory.setItem(0, ItemStack.of(Material.DIAMOND, 12))
+        target.inventory.setItem(2, ItemStack.of(Material.COAL, 4))
+        assertTrue(server.dispatchCommand(editor, "inventorynexus modify Target ${target.world.name}"))
+        server.scheduler.performTicks(2)
+        val view = editor.openInventory
+        val top = assertNotNull(view.topInventory)
+        assertTrue(top.holder is ModifiableInventoryHolder)
+
+        fun click(slot: Int, type: ClickType = ClickType.LEFT) {
+            val event = InventoryClickEvent(view, InventoryType.SlotType.CONTAINER, slot, type, InventoryAction.PICKUP_ALL)
+            server.pluginManager.callEvent(event)
+            assertTrue(event.isCancelled)
+        }
+        fun diamond(type: ClickType) {
+            click(52)
+            click('D' - 'A')
+            while ((0 until 45).none { top.getItem(it)?.type == Material.DIAMOND }) {
+                assertEquals(Material.ARROW, top.getItem(51)?.type)
+                click(51)
+            }
+            click((0 until 45).first { top.getItem(it)?.type == Material.DIAMOND }, type)
+        }
+
+        click(0, ClickType.RIGHT)
+        click(49, ClickType.RIGHT)
+        click(47)
+        assertEquals(27, top.getItem(0)?.amount)
+        click(2, ClickType.RIGHT)
+        click(51)
+        assertEquals("Hotbar Slot 3", label(top.getItem(2)))
+        diamond(ClickType.RIGHT)
+        click(36)
+        assertEquals(Material.GRAY_STAINED_GLASS_PANE, top.getItem(36)?.type)
+        click(0)
+        assertEquals(28, top.getItem(0)?.amount)
+        diamond(ClickType.LEFT)
+        click(9)
+        assertEquals(64, top.getItem(9)?.amount)
+        click(9, ClickType.RIGHT)
+        click(49)
+        assertEquals(64, top.getItem(9)?.amount)
+        assertEquals(12, target.inventory.getItem(0)?.amount)
+        assertEquals(4, target.inventory.getItem(2)?.amount)
+        assertNull(target.inventory.getItem(9))
+        assertTrue(editor.inventory.isEmpty)
+        assertTrue(editor.itemOnCursor.isEmpty)
+
+        click(52)
+        assertEquals("Exit", label(top.getItem(46)))
+        click(46)
+        server.scheduler.performOneTick()
+        assertEquals(28, target.inventory.getItem(0)?.amount)
+        assertNull(target.inventory.getItem(2))
+        assertEquals(64, target.inventory.getItem(9)?.amount)
+    }
+
+    @Test
+    fun `grouped worlds are listed by group and Creative uses the edited inventory`() {
+        val config = serviceLocator.getService(InventoriesConfig::class.java)
+        config.setEnableGamemodeShareHandling(true).get()
+        config.setAlwaysWriteWorldProfile(true).get()
+        val world = server.addSimpleWorld("editor_world")
+        val groups = serviceLocator.getService(WorldGroupManager::class.java)
+        val group = groups.newEmptyGroup("editor_group")
+        group.addWorld(world.name)
+        group.shares.add(Sharables.INVENTORY)
+        groups.updateGroup(group)
+
+        val player = server.addPlayer("Editor")
+        player.isOp = true
+        player.teleport(world.spawnLocation)
+        player.inventory.setItem(0, ItemStack.of(Material.STONE, 3))
+        player.gameMode = GameMode.CREATIVE
+        player.inventory.setItem(0, ItemStack.of(Material.DIAMOND, 4))
+        player.gameMode = GameMode.SURVIVAL
+        val mirror = ProfileKey.of(ContainerType.WORLD, world.name, ProfileTypes.CREATIVE, player)
+        val owner = ProfileKey.of(ContainerType.GROUP, group.name, ProfileTypes.CREATIVE, player)
+        assertEquals(4, source.findPlayerProfile(mirror).join().orElseThrow().get(Sharables.INVENTORY)[0]?.amount)
+        assertEquals(4, source.getPlayerProfile(owner).join().get(Sharables.INVENTORY)[0]?.amount)
+        assertEquals(3, player.inventory.getItem(0)?.amount)
+
+        fun click(slot: Int, type: ClickType = ClickType.LEFT) {
+            val event = InventoryClickEvent(player.openInventory, InventoryType.SlotType.CONTAINER, slot, type,
+                InventoryAction.PICKUP_ALL)
+            server.pluginManager.callEvent(event)
+            assertTrue(event.isCancelled)
+            server.scheduler.performOneTick()
+        }
+        fun choose(name: String, material: Material): org.bukkit.inventory.Inventory {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (System.nanoTime() < deadline) {
+                val top = player.openInventory.topInventory
+                val slot = (0 until top.size).firstOrNull {
+                    top.getItem(it)?.type == material && label(top.getItem(it)) == name
+                }
+                if (slot != null) {
+                    click(slot)
+                    return top
+                }
+                server.scheduler.performOneTick()
+                Thread.sleep(2)
+            }
+            error("Missing menu item: $name")
+        }
+
+        assertTrue(server.dispatchCommand(player, "inventorynexus admin"))
+        click(15)
+        choose("Editor", Material.PLAYER_HEAD)
+        val scopes = choose(group.name, Material.BOOKSHELF)
+        assertTrue(scopes.contents.none { it?.type == Material.GRASS_BLOCK && label(it) == world.name })
+        choose("Creative profile", Material.NAME_TAG)
+        choose("Creative Catalog", Material.GRASS_BLOCK)
+        click(45)
+        assertTrue(player.openInventory.topInventory.holder is ModifiableInventoryHolder)
+        click(0, ClickType.RIGHT)
+        click(49)
+        click(45)
+        await(checkpoints.pendingInventoryEdit(player.uniqueId) ?: CompletableFuture.completedFuture(null))
+        assertEquals(3, player.inventory.getItem(0)?.amount)
+
+        player.gameMode = GameMode.CREATIVE
+        assertEquals(GameMode.CREATIVE, player.gameMode)
+        assertEquals(5, player.inventory.getItem(0)?.amount)
+        assertEquals(5, source.findPlayerProfile(owner).join().orElseThrow().get(Sharables.INVENTORY)[0]?.amount)
+        assertEquals(4, source.findPlayerProfile(mirror).join().orElseThrow().get(Sharables.INVENTORY)[0]?.amount)
+    }
+
+    @Test
+    fun `Ender Chest has read only and editable tabs and replays offline edits on login`() {
+        val editor = server.addPlayer("Editor")
+        val target = server.addPlayer("Target")
+        val access = editor.addAttachment(multiverseInventories, InventoryCommands.VIEW_PERMISSION, true)
+        val world = target.world.name
+        target.enderChest.setItem(26, ItemStack.of(Material.EMERALD, 4))
+
+        fun open(command: String) {
+            assertTrue(server.dispatchCommand(editor, "inventorynexus $command Target $world"))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            do {
+                server.scheduler.performOneTick()
+                Thread.sleep(2)
+                if (editor.openInventory.topInventory?.getItem(53)?.type == Material.ENDER_CHEST) return
+            } while (System.nanoTime() < deadline)
+            error("The inventory did not open with an Ender Chest tab")
+        }
+        fun click(slot: Int, type: ClickType = ClickType.LEFT) {
+            val event = InventoryClickEvent(editor.openInventory, InventoryType.SlotType.CONTAINER, slot, type,
+                InventoryAction.PICKUP_ALL)
+            server.pluginManager.callEvent(event)
+            assertTrue(event.isCancelled)
+            server.scheduler.performOneTick()
+        }
+
+        open("view")
+        click(53)
+        assertEquals(4, editor.openInventory.topInventory.getItem(26)?.amount)
+        assertEquals("Ender Chest Slot 1", label(editor.openInventory.topInventory.getItem(0)))
+        click(26)
+        click(0)
+        editor.closeInventory()
+        assertEquals(4, target.enderChest.getItem(26)?.amount)
+        assertNull(target.enderChest.getItem(0))
+
+        access.setPermission(InventoryCommands.MODIFY_PERMISSION, true)
+        open("modify")
+        click(53)
+        click(26, ClickType.RIGHT)
+        click(49)
+        click(53)
+        assertEquals(4, target.enderChest.getItem(26)?.amount)
+        editor.closeInventory()
+        assertEquals(5, target.enderChest.getItem(26)?.amount)
+
+        assertTrue(target.disconnect())
+        await(checkpoints.drainQuitSaves())
+        open("modify")
+        click(53)
+        click(26)
+        click(0)
+        editor.closeInventory()
+        await(checkpoints.pendingInventoryEdit(target.uniqueId) ?: CompletableFuture.completedFuture(null))
+        val returning = org.mockbukkit.mockbukkit.entity.PlayerMock(server, target.name, target.uniqueId)
+        returning.enderChest.setItem(26, ItemStack.of(Material.EMERALD, 5))
+        server.addPlayer(returning)
+        assertTrue(returning.isOnline)
+        assertEquals(5, returning.enderChest.getItem(0)?.amount)
+        assertNull(returning.enderChest.getItem(26))
     }
 
     @Test
@@ -217,6 +428,9 @@ class InventoryEditorTest : TestWithMockBukkit() {
 
     private fun items(slot: Int, material: Material, count: Int) =
         arrayOfNulls<ItemStack>(36).also { it[slot] = ItemStack.of(material, count) }
+
+    private fun label(item: ItemStack?) =
+        item?.itemMeta?.customName()?.let(PlainTextComponentSerializer.plainText()::serialize)
 
     private fun <T> await(future: CompletableFuture<T>): T {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)

@@ -26,7 +26,7 @@ For LuckPerms groups named `default` and `admin`, use the commands below. Substi
 | `inventorynexus.info` | `/inventorynexus info <world-or-group>` | Inspect a world's or group's membership and shares. |
 | `inventorynexus.list` | `/inventorynexus list` | List configured world groups. |
 | `inventorynexus.config` | `/inventorynexus config <name> [value]`, `/inventorynexus storage` | Read or change properties exposed by the config command. Check the active storage backend and pending writes. |
-| `inventorynexus.storage.reset` | `/inventorynexus storage reset` | Confirm a backed-up reset of InventoryNexus MariaDB data at the next full restart. |
+| `inventorynexus.storage.reset` | `/inventorynexus admin` → **Seasonal Reset**, `/inventorynexus storage reset` | Confirm a backed-up reset of InventoryNexus MariaDB data at the next full restart, with optional advancement clearing. |
 | `inventorynexus.reload` | `/inventorynexus reload` | Reload InventoryNexus configuration and group definitions. |
 | `inventorynexus.debug` | `/inventorynexus integrations` | See the status of the optional integrations. |
 | `inventorynexus.cache.stats` | `/inventorynexus cache stats` | Inspect profile cache statistics. |
@@ -38,12 +38,13 @@ Each command checks its permission before queuing an action. The sender who queu
 
 | Permission | Commands | What the grant allows |
 | --- | --- | --- |
-| Any of `inventorynexus.history`, `inventorynexus.view`, or `inventorynexus.view.modify` | `/inventorynexus admin` | Open the in-game admin menu. Each branch checks its own permission. Current Inventory is read-only with `inventorynexus.view` and editable with `inventorynexus.view.modify`. |
+| Any of `inventorynexus.history`, `inventorynexus.view`, `inventorynexus.view.modify`, or `inventorynexus.storage.reset` | `/inventorynexus admin` | Open the in-game admin menu. Each branch checks its own permission. Current Inventory is read-only with `inventorynexus.view` and editable with `inventorynexus.view.modify`. |
 | `inventorynexus.view` | `/inventorynexus view <player> <world>` | Open a read-only view of an online or offline player's inventory for a world. |
 | `inventorynexus.view.modify` | `/inventorynexus modify <player> <world>` | Open the inventory editor for a player and world. This command checks `inventorynexus.view.modify` directly. Grant `inventorynexus.view` as well for access to `/inventorynexus view`. |
 | `inventorynexus.give` | `/inventorynexus give` | Add an item to a player's live or stored inventory for the selected world and profile. |
 | `inventorynexus.lastlocation` | `/inventorynexus lastlocation <world>`, `/inventorynexus ll <world>` | Teleport yourself to your saved location in another world or to its spawn when no saved location applies. Selecting your current world leaves you where you are. |
 | `inventorynexus.history` | `/inventorynexus history`, `history status`, `list`, `show`, `inspect`, `compare`, `capture` | Browse and preview anyone's snapshots in-game, compare snapshots or a live inventory, check history status, and capture snapshots of online players. MariaDB and `history.enabled: true` are required for capture and lookup. |
+| Both `inventorynexus.history` and `inventorynexus.view.modify` | **Restore Inventory** in a snapshot preview | Confirm a live restore of captured inventory, armor and off-hand slots for the same player and profile owners. |
 
 ## World groups and sharing
 

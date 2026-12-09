@@ -3,7 +3,12 @@ package org.mvplugins.multiverse.inventories.profile
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.attribute.Attribute
 import org.bukkit.configuration.file.YamlConfiguration
+import org.bukkit.event.inventory.ClickType
+import org.bukkit.event.inventory.InventoryAction
+import org.bukkit.event.inventory.InventoryClickEvent
+import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.ItemStack
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.mockbukkit.mockbukkit.MockBukkit
@@ -15,6 +20,7 @@ import org.mvplugins.multiverse.inventories.history.HistoryStore
 import org.mvplugins.multiverse.inventories.history.HistoryTrigger
 import org.mvplugins.multiverse.inventories.mock.MVServerMock
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile
+import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager
 import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditCreator
 import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditResult.Status
 import org.mvplugins.multiverse.inventories.profile.bulkedit.PlayerProfilesPayload
@@ -481,6 +487,70 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
     }
 
     @Test
+    fun `the admin GUI schedules a seasonal reset only after confirmation with reset permission`() {
+        startMariaDb()
+        val admin = server.addPlayer("SeasonAdmin").apply { isOp = false }
+        val access = assertNotNull(admin.addAttachment(multiverseInventories))
+        access.setPermission("inventorynexus.history", true)
+        val storage = multiverseInventories.storageRuntime
+        fun click(slot: Int) {
+            val event = InventoryClickEvent(admin.openInventory, InventoryType.SlotType.CONTAINER, slot,
+                ClickType.LEFT, InventoryAction.PICKUP_ALL)
+            server.pluginManager.callEvent(event)
+            assertTrue(event.isCancelled)
+            server.scheduler.performOneTick()
+        }
+        fun open() = assertTrue(server.dispatchCommand(admin, "inventorynexus admin"))
+
+        open()
+        assertNull(admin.openInventory.topInventory.getItem(13))
+        access.setPermission("inventorynexus.history", false)
+        access.setPermission("inventorynexus.storage.reset", true)
+        open()
+        assertEquals(Material.TNT, admin.openInventory.topInventory.getItem(13)?.type)
+        click(13)
+        assertEquals(Material.BOOK, admin.openInventory.topInventory.getItem(11)?.type)
+        assertEquals(Material.TNT, admin.openInventory.topInventory.getItem(15)?.type)
+        assertFalse(storage.isSeasonalResetScheduled())
+        click(15)
+        assertFalse(storage.isSeasonalResetScheduled())
+        assertEquals(Material.RED_STAINED_GLASS_PANE, admin.openInventory.topInventory.getItem(11)?.type)
+        click(15)
+        assertEquals(Material.BOOK, admin.openInventory.topInventory.getItem(11)?.type)
+        click(11)
+        click(22)
+        assertFalse(storage.isSeasonalResetScheduled())
+        open()
+        click(13)
+        click(11)
+        access.setPermission("inventorynexus.storage.reset", false)
+        click(11)
+        assertFalse(storage.isSeasonalResetScheduled())
+        access.setPermission("inventorynexus.storage.reset", true)
+        click(11)
+        assertTrue(storage.isSeasonalResetScheduled())
+        assertEquals(Material.CLOCK, admin.openInventory.topInventory.getItem(13)?.type)
+        click(13)
+        assertTrue(storage.isSeasonalResetScheduled())
+        val marker = multiverseInventories.dataFolder.toPath().resolve("mariadb-seasonal-reset.pending")
+        val request = Files.readAllLines(marker)
+        assertEquals(2, request.size)
+
+        val stopped = stopAndCaptureData()
+        val progress = """{"minecraft:story/mine_stone":{"done":true}}"""
+        lateinit var advancements: Path
+        startMariaDb { folder ->
+            restoreData(folder, stopped)
+            val worldRoot = server.addSimpleWorld("world").worldFolder.toPath()
+            advancements = Files.createDirectories(worldRoot.resolve("players/advancements"))
+            Files.writeString(advancements.resolve("${second.playerUUID}.json"), progress)
+        }
+        assertEquals(request[1], multiverseInventories.storageRuntime.resetGeneration().orElseThrow().toString())
+        assertEquals(progress, Files.readString(advancements.resolve("${second.playerUUID}.json")))
+        assertFalse(Files.exists(advancements.resolveSibling("advancements-before-seasonal-reset-${request[1]}")))
+    }
+
+    @Test
     fun `confirmed seasonal reset backs up and clears only its own records before the next login`() {
         startMariaDb(historyEnabled = true)
         val data = serviceLocator.getService(ProfileDataSource::class.java).forBulkEdit()
@@ -504,16 +574,26 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         assertTrue(server.dispatchCommand(admin, "inventorynexus confirm $deniedOtp"))
         assertFalse(Files.exists(resetFile))
         permission.setPermission("inventorynexus.storage.reset", true)
-        val allowedOtp = queueReset(admin)
+        val allowedOtp = queueReset(admin, clearAdvancements = true)
         assertTrue(server.dispatchCommand(admin, "inventorynexus confirm $allowedOtp"))
         assertTrue(Files.isRegularFile(resetFile))
+        assertEquals("clear-advancements", Files.readAllLines(resetFile).last())
         assertEquals(13.0, data.getPlayerProfile(scope.forProfileType(SURVIVAL)).join().get(Sharables.HEALTH))
         val installation = Files.readString(multiverseInventories.dataFolder.toPath().resolve("mariadb-active.id")).trim()
         val stopped = stopAndCaptureData()
+        val offlineProgress = "${second.playerUUID}.json"
+        lateinit var worldRoot: Path
         startMariaDb(historyEnabled = true) { folder ->
             restoreData(folder, stopped)
             val oldJournal = DatabaseJournal(folder.resolve("mariadb-journal").resolve(installation))
             oldJournal.append(DatabaseState.Edit.names(mapOf(first.playerUUID to first.playerName)))
+            worldRoot = server.addSimpleWorld("world").worldFolder.toPath()
+            for (parent in listOf(worldRoot, worldRoot.resolve("players"))) {
+                val advancements = Files.createDirectories(parent.resolve("advancements"))
+                Files.writeString(advancements.resolve(offlineProgress), """{"minecraft:story/mine_stone":{"done":true}}""")
+            }
+            val stats = Files.createDirectories(worldRoot.resolve("players/stats"))
+            Files.writeString(stats.resolve(offlineProgress), "{}")
         }
         val folder = multiverseInventories.dataFolder.toPath()
         assertFalse(Files.exists(folder.resolve("mariadb-seasonal-reset.pending")))
@@ -533,13 +613,43 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
             conn.query("SELECT COUNT(*) FROM ${prefix}history_payloads") { assertEquals(0, it.getInt(1)) }
             conn.query("SELECT id FROM ${prefix}unrelated") { assertEquals(7, it.getInt(1)) }
         }
-        server.addSimpleWorld("world")
+        val generation = multiverseInventories.storageRuntime.resetGeneration().orElseThrow()
+        for (parent in listOf(worldRoot, worldRoot.resolve("players"))) {
+            assertFalse(Files.exists(parent.resolve("advancements").resolve(offlineProgress)))
+            val backup = parent.resolve("advancements-before-seasonal-reset-$generation")
+            assertContains(Files.readString(backup.resolve(offlineProgress)), "minecraft:story/mine_stone")
+            Files.createDirectories(parent.resolve("advancements"))
+        }
+        SeasonalAdvancements.archive(worldRoot, generation) { error("A retry moved an already archived directory") }
+        assertTrue(Files.exists(worldRoot.resolve("players/stats").resolve(offlineProgress)))
+        val world = server.getWorld("world")!!
+        val groups = serviceLocator.getService(WorldGroupManager::class.java)
+        val seasonal = groups.newEmptyGroup("seasonal")
+        seasonal.addWorld(world.name)
+        listOf(Sharables.HEALTH, Sharables.LEVEL, Sharables.EXPERIENCE, Sharables.TOTAL_EXPERIENCE,
+                Sharables.FOOD_LEVEL, Sharables.ENDER_CHEST).forEach(seasonal.disabledShares::add)
+        groups.updateGroup(seasonal)
         val returning = PlayerMock(server, first.playerName, first.playerUUID)
+        returning.teleport(world.spawnLocation.clone().add(30.0, 0.0, 20.0))
         returning.inventory.setItem(0, ItemStack.of(Material.DIAMOND, 5))
+        returning.enderChest.setItem(0, ItemStack.of(Material.EMERALD, 5))
+        returning.getAttribute(Attribute.MAX_HEALTH)!!.baseValue = 28.0
+        returning.health = 7.0
+        returning.level = 17
+        returning.exp = 0.5f
+        returning.totalExperience = 300
+        returning.foodLevel = 9
         server.addPlayer(returning)
         assertTrue(returning.isOnline)
         assertTrue(returning.inventory.getItem(0)?.isEmpty ?: true)
-        val generation = multiverseInventories.storageRuntime.resetGeneration().orElseThrow()
+        assertTrue(returning.enderChest.getItem(0)?.isEmpty ?: true)
+        assertLocationEquals(world.spawnLocation, returning.location)
+        assertEquals(20.0, returning.getAttribute(Attribute.MAX_HEALTH)!!.baseValue)
+        assertEquals(20.0, returning.health)
+        assertEquals(0, returning.level)
+        assertEquals(0f, returning.exp)
+        assertEquals(0, returning.totalExperience)
+        assertEquals(20, returning.foodLevel)
         assertFalse(serviceLocator.getService(PlayerInventoryCheckpoints::class.java).needsSeasonalReset(returning, generation))
 
         multiverseInventories.storageRuntime.scheduleSeasonalReset()
@@ -988,8 +1098,9 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
 
     private fun onlyBackup(folder: Path): Path = Files.list(folder.resolve("mariadb-backups")).use { it.toList().single() }
 
-    private fun queueReset(admin: PlayerMock): String {
-        assertTrue(server.dispatchCommand(admin, "inventorynexus storage reset"))
+    private fun queueReset(admin: PlayerMock, clearAdvancements: Boolean = false): String {
+        val option = if (clearAdvancements) " --clear-advancements" else ""
+        assertTrue(server.dispatchCommand(admin, "inventorynexus storage reset$option"))
         val prompt = Regex("Run /inventorynexus confirm (\\d+) within 30 seconds\\.")
         val output = generateSequence { admin.nextComponentMessage() }
             .map(PlainTextComponentSerializer.plainText()::serialize).toList()

@@ -6,6 +6,7 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.view.InventorySlots;
+import org.mvplugins.multiverse.inventories.util.PlayerStats;
 
 import java.util.Objects;
 import java.util.Base64;
@@ -55,7 +56,8 @@ public record InventoryProfileChange(ProfileKey owner, Sharable<?> share, ItemSt
     /** Applies only edited slots to native player data, including after an interrupted save. */
     public static Replay replay(Sharable<?> share, Object carried, Object stored, Map<Integer, String> expected) {
         boolean single = share == Sharables.OFF_HAND;
-        int size = single ? 1 : share == Sharables.ARMOR ? 4 : 36;
+        int size = single ? 1 : share == Sharables.ARMOR ? PlayerStats.ARMOR_SIZE
+                : share == Sharables.ENDER_CHEST ? PlayerStats.ENDER_CHEST_SIZE : PlayerStats.INVENTORY_SIZE;
         var current = InventorySlots.copy(single ? new ItemStack[]{(ItemStack) carried} : (ItemStack[]) carried, size);
         var desired = InventorySlots.copy(single ? new ItemStack[]{(ItemStack) stored} : (ItemStack[]) stored, size);
         boolean original = true;

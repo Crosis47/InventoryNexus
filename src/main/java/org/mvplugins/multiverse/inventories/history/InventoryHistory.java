@@ -3,13 +3,16 @@ package org.mvplugins.multiverse.inventories.history;
 import jakarta.inject.Inject;
 import net.minidev.json.JSONValue;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.handleshare.ReadOnlyShareHandler;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
+import org.mvplugins.multiverse.inventories.share.Sharable;
 
 import java.time.Instant;
 import java.util.Comparator;
@@ -86,7 +89,7 @@ public final class InventoryHistory {
     }
 
     public CompletableFuture<OptionalLong> capture(Player player, String world, ProfileType type, String mode, HistoryTrigger trigger) {
-        if (!enabled() || !settings.triggers().contains(trigger)) {
+        if (!enabled() || !settings.triggers().contains(trigger) || isSpectator(mode) || ProfileTypes.SPECTATOR.equals(type)) {
             return CompletableFuture.completedFuture(OptionalLong.empty());
         }
         try {
@@ -97,31 +100,52 @@ public final class InventoryHistory {
             if (owners.isEmpty()) {
                 return CompletableFuture.completedFuture(OptionalLong.empty());
             }
-            String layout = ownershipLayout(owners);
-            var items = HistoryInventory.capture(player, owners.keySet());
-            var previous = recent.get(player.getUniqueId());
-            boolean unchanged = previous != null && previous.owners().equals(layout) && items.sameItems(previous.items());
-            if (trigger == HistoryTrigger.PERIODIC && unchanged) {
-                return CompletableFuture.completedFuture(OptionalLong.empty());
-            }
-            var last = unchanged ? new LastCapture(layout, previous.items(), previous.payload())
-                    : new LastCapture(layout, items.detached(), items.encode());
-            UUID uuid = player.getUniqueId();
-            recent.put(uuid, last);
-            return store.record(new HistoryStore.Capture(uuid, player.getName(), world, mode, layout, Instant.now(), trigger,
-                    HistoryInventory.FORMAT_VERSION, Bukkit.getUnsafe().getDataVersion(), items.occupiedSlots(), last.payload()))
-                    .whenComplete((id, failure) -> {
-                        if (failure != null) {
-                            recent.remove(uuid, last);
-                            reportFailure("capture an inventory snapshot", failure);
-                        } else if (id.isPresent()) {
-                            recorded.incrementAndGet();
-                        }
-                    });
+            return saveCapture(player, world, mode, ownershipLayout(owners), HistoryInventory.capture(player, owners.keySet()), trigger);
         } catch (RuntimeException failure) {
             reportFailure("capture an inventory snapshot", failure);
             return CompletableFuture.failedFuture(failure);
         }
+    }
+
+    CompletableFuture<Long> saveBeforeRestore(Player player, Map<Sharable<?>, ProfileKey> live, HistoryInventory items) {
+        Map<HistoryInventory.Section, List<List<String>>> owners = new TreeMap<>();
+        for (var section : HistoryInventory.Section.values()) {
+            var key = live.get(section.share());
+            if (key != null && items.hasSection(section)) {
+                owners.put(section, List.of(ownerIdentity(key)));
+            }
+        }
+        return saveCapture(player, player.getWorld().getName(), player.getGameMode().name(), ownershipLayout(owners),
+                items, HistoryTrigger.PRE_RESTORE)
+                .thenApply(id -> id.orElseThrow(() -> new IllegalStateException("The pre-restore snapshot was not saved.")));
+    }
+
+    private CompletableFuture<OptionalLong> saveCapture(Player player, String world, String mode, String layout,
+                                                         HistoryInventory items, HistoryTrigger trigger) {
+        UUID uuid = player.getUniqueId();
+        var capturedAt = Instant.now();
+        var previous = recent.get(uuid);
+        if (trigger != HistoryTrigger.PRE_RESTORE && previous != null && previous.owners().equals(layout)
+                && !capturedAt.isBefore(previous.capturedAt()) && items.sameItems(previous.items())) {
+            return previous.write().thenApply(ignored -> OptionalLong.empty());
+        }
+        var detached = items.detached();
+        var write = store().record(new HistoryStore.Capture(uuid, player.getName(), world, mode, layout, capturedAt, trigger,
+                HistoryInventory.FORMAT_VERSION, Bukkit.getUnsafe().getDataVersion(), items.occupiedSlots(), items.encode()));
+        var last = new LastCapture(layout, detached, capturedAt, write);
+        recent.put(uuid, last);
+        return write.whenComplete((id, failure) -> {
+            if (failure != null) {
+                recent.remove(uuid, last);
+                reportFailure("capture an inventory snapshot", failure);
+            } else if (id.isPresent()) {
+                recorded.incrementAndGet();
+            }
+        });
+    }
+
+    static boolean isSpectator(String mode) {
+        return GameMode.SPECTATOR.name().equalsIgnoreCase(mode);
     }
 
     public HistoryStore store() {
@@ -162,14 +186,17 @@ public final class InventoryHistory {
         for (var section : HistoryInventory.Section.values()) {
             var scopes = profiles.stream()
                     .filter(profile -> profile.getShares().contains(section.share()))
-                    .map(profile -> List.of(profile.getProfileKey().getContainerType().name(),
-                            profile.getProfileKey().getDataName(), profile.getProfileKey().getProfileType().getName()))
+                    .map(profile -> ownerIdentity(profile.getProfileKey()))
                     .distinct().sorted(Comparator.comparing(JSONValue::toJSONString)).toList();
             if (!scopes.isEmpty()) {
                 owners.put(section, scopes);
             }
         }
         return owners;
+    }
+
+    static List<String> ownerIdentity(ProfileKey key) {
+        return List.of(key.getContainerType().name(), key.getDataName(), key.getProfileType().getName());
     }
 
     private static String ownershipLayout(Map<HistoryInventory.Section, List<List<String>>> owners) {
@@ -234,7 +261,7 @@ public final class InventoryHistory {
         }
     }
 
-    private record LastCapture(String owners, HistoryInventory items, byte[] payload) {
+    private record LastCapture(String owners, HistoryInventory items, Instant capturedAt, CompletableFuture<OptionalLong> write) {
     }
 
     private record Due(Player player, long tick) {

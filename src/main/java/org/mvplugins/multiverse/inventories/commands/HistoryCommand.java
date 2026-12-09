@@ -177,7 +177,7 @@ final class HistoryCommand extends InventoriesCommand {
     @Subcommand("history capture")
     @CommandPermission(PERMISSION)
     @CommandCompletion("@players")
-    @Description("Save a snapshot of an online player's current inventory.")
+    @Description("Save a snapshot if an online player's inventory has changed.")
     void capture(MVCommandIssuer issuer, String playerName) {
         if (!available(issuer)) {
             return;
@@ -189,7 +189,8 @@ final class HistoryCommand extends InventoriesCommand {
         var sender = issuer.getIssuer();
         respond(sender, history.capture(player, HistoryTrigger.MANUAL), id -> sender.sendMessage(id.isPresent()
                 ? "Saved inventory snapshot #" + id.getAsLong() + " for " + playerName + "."
-                : "No managed inventory shares to snapshot for " + playerName + "."));
+                : "No new inventory snapshot for " + playerName
+                        + ". Snapshot history skips unchanged inventories and Spectator mode."));
     }
 
     private boolean available(MVCommandIssuer issuer) {

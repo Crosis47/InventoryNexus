@@ -84,6 +84,18 @@ final class HistoryInventory {
         return contents == null || slot >= contents.length || contents[slot] == null ? null : contents[slot].clone();
     }
 
+    ItemStack[] copySection(Section section, int size) {
+        var contents = items.get(section);
+        if (contents == null || contents.length != size) {
+            throw new IllegalArgumentException("This snapshot has an incompatible " + section.name().toLowerCase(Locale.ROOT) + " section.");
+        }
+        return Arrays.stream(contents).map(item -> item == null ? null : item.clone()).toArray(ItemStack[]::new);
+    }
+
+    boolean sameSections(HistoryInventory other, Set<Section> sections) {
+        return sections.stream().allMatch(section -> Arrays.equals(items.get(section), other.items.get(section)));
+    }
+
     boolean sameItems(HistoryInventory previous) {
         return previous != null && items.keySet().equals(previous.items.keySet())
                 && items.entrySet().stream().allMatch(entry -> Arrays.equals(entry.getValue(), previous.items.get(entry.getKey())));

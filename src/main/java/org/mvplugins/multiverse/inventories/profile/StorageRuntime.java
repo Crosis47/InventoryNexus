@@ -27,6 +27,9 @@ public final class StorageRuntime implements AutoCloseable {
     private static final String JSON_JOURNAL = "json-journal";
     private static final String RESET_REQUEST = "mariadb-seasonal-reset.pending";
     private static final String RESET_GENERATION = "mariadb-seasonal-generation.id";
+    private static final String CLEAR_ADVANCEMENTS = "clear-advancements";
+
+    private record SeasonalResetRequest(UUID installation, UUID generation, boolean clearAdvancements) {}
 
     private final FlatFileProfileStorage json;
     private final MariaDbLiveStorage mariaDb;
@@ -80,10 +83,15 @@ public final class StorageRuntime implements AutoCloseable {
             return new StorageRuntime(flat, null, null, null, directory, null);
         }
         var settings = settings(config);
-        if (!Files.notExists(directory.resolve(RESET_REQUEST)) && !plugin.getServer().getOnlinePlayers().isEmpty()) {
+        boolean resetting = !Files.notExists(directory.resolve(RESET_REQUEST));
+        if (resetting && !plugin.getServer().getOnlinePlayers().isEmpty()) {
             throw new IllegalStateException("A seasonal database reset requires a full restart with all players disconnected.");
         }
-        var runtime = CompletableFuture.supplyAsync(() -> openMariaDb(plugin, flat, directory, settings, historySettings)).join();
+        var request = resetting ? readSeasonalRequest(directory) : null;
+        Path advancementRoot = request != null && request.clearAdvancements()
+                ? SeasonalAdvancements.worldRoot(plugin.getServer()) : null;
+        var runtime = CompletableFuture.supplyAsync(() -> openMariaDb(plugin, flat, directory, settings, historySettings,
+                request, advancementRoot)).join();
         try {
             locator.bindInstance(ProfileStorage.class, runtime.mariaDb);
             return runtime;
@@ -113,7 +121,8 @@ public final class StorageRuntime implements AutoCloseable {
     }
 
     private static StorageRuntime openMariaDb(MultiverseInventories plugin, FlatFileProfileStorage flat, Path directory,
-                                              MariaDbStorageSettings settings, HistorySettings historySettings) {
+                                              MariaDbStorageSettings settings, HistorySettings historySettings,
+                                              SeasonalResetRequest request, Path advancementRoot) {
         URLClassLoader driver = null;
         MariaDbProfileStorage database = null;
         MariaDbLiveStorage live = null;
@@ -141,6 +150,9 @@ public final class StorageRuntime implements AutoCloseable {
                 source = flat.exportForMariaDb();
             }
             UUID installation = activated ? readId(active) : loadOrCreateId(pending);
+            if (request != null && !request.installation().equals(installation)) {
+                throw new IOException("The seasonal reset marker does not match the MariaDB installation");
+            }
             driver = MariaDbDriver.load(directory.resolve("lib"));
             thread.setContextClassLoader(driver);
             database = MariaDbProfileStorage.openForStartup(settings).join();
@@ -156,12 +168,15 @@ public final class StorageRuntime implements AutoCloseable {
                 database.initializeForStartup().join();
                 database.verifyInstallation(installation, source).join();
             }
-            UUID requested = readSeasonalId(resetRequest, installation);
-            if (requested != null) {
+            if (request != null) {
+                UUID requested = request.generation();
                 if (!requested.equals(generation)) {
                     database.resetInstallation(installation, requested, backups, journal, backupSaved).join();
-                    // Publish the generation only after SQL commits, leaving the previous journal intact.
-                    writeSeasonalId(generationFile, installation, requested);
+                    if (request.clearAdvancements()) {
+                        SeasonalAdvancements.archive(advancementRoot, requested, path ->
+                                plugin.getLogger().info("Archived pre-season player advancements at " + path));
+                    }
+                    writeSeasonalMarker(generationFile, installation, requested, false);
                     plugin.getLogger().info("Published InventoryNexus seasonal generation " + requested);
                     generation = requested;
                     journal = new DatabaseJournal(journalDirectory(directory, installation, generation));
@@ -242,10 +257,26 @@ public final class StorageRuntime implements AutoCloseable {
         return UUID.fromString(values.get(1));
     }
 
-    private static void writeSeasonalId(Path path, UUID installation, UUID generation) throws IOException {
+    private static SeasonalResetRequest readSeasonalRequest(Path directory) {
+        try {
+            var values = Files.readAllLines(directory.resolve(RESET_REQUEST));
+            boolean clearAdvancements = values.size() == 3 && values.get(2).equals(CLEAR_ADVANCEMENTS);
+            if (values.size() != 2 && !clearAdvancements) {
+                throw new IOException("The seasonal reset request has an invalid format");
+            }
+            return new SeasonalResetRequest(UUID.fromString(values.getFirst()), UUID.fromString(values.get(1)),
+                    clearAdvancements);
+        } catch (IOException error) {
+            throw new UncheckedIOException("Could not read the InventoryNexus seasonal reset request", error);
+        }
+    }
+
+    private static void writeSeasonalMarker(Path path, UUID installation, UUID generation, boolean clearAdvancements)
+            throws IOException {
         var temp = Files.createTempFile(path.getParent(), "seasonal-", ".tmp");
         try {
-            Files.writeString(temp, installation + "\n" + generation + "\n", StandardOpenOption.SYNC);
+            String options = clearAdvancements ? CLEAR_ADVANCEMENTS + "\n" : "";
+            Files.writeString(temp, installation + "\n" + generation + "\n" + options, StandardOpenOption.SYNC);
             Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(temp);
@@ -253,6 +284,10 @@ public final class StorageRuntime implements AutoCloseable {
     }
 
     public void scheduleSeasonalReset() throws IOException {
+        scheduleSeasonalReset(false);
+    }
+
+    public void scheduleSeasonalReset(boolean clearAdvancements) throws IOException {
         if (!usesMariaDb()) {
             throw new IllegalStateException("Seasonal database reset requires active MariaDB storage.");
         }
@@ -260,11 +295,15 @@ public final class StorageRuntime implements AutoCloseable {
         if (!Files.notExists(request)) {
             throw new IllegalStateException("A seasonal database reset is already scheduled for the next restart.");
         }
-        writeSeasonalId(request, readId(directory.resolve(ACTIVE_MARKER)), UUID.randomUUID());
+        writeSeasonalMarker(request, readId(directory.resolve(ACTIVE_MARKER)), UUID.randomUUID(), clearAdvancements);
     }
 
     public Optional<UUID> resetGeneration() {
         return Optional.ofNullable(resetGeneration);
+    }
+
+    public boolean isSeasonalResetScheduled() {
+        return Files.isRegularFile(directory.resolve(RESET_REQUEST));
     }
 
     private static MariaDbStorageSettings settings(FileConfiguration config) {
@@ -319,7 +358,7 @@ public final class StorageRuntime implements AutoCloseable {
         if (mariaDb == null) {
             return "JSON | pending writes " + json.pendingPublications();
         }
-        return mariaDb.status() + (Files.isRegularFile(directory.resolve(RESET_REQUEST)) ? " | seasonal reset scheduled" : "");
+        return mariaDb.status() + (isSeasonalResetScheduled() ? " | seasonal reset scheduled" : "");
     }
 
     @Override

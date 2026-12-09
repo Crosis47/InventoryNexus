@@ -15,6 +15,7 @@ public final class PlayerInventoryData {
     public final ItemStack[] contents;
     public final ItemStack[] armor;
     public final ItemStack offHand;
+    public final ItemStack[] enderChest;
     public final InventoryStatus status;
     public final ProfileType profileTypeUsed;
 
@@ -47,9 +48,17 @@ public final class PlayerInventoryData {
     public PlayerInventoryData(ItemStack[] contents, ItemStack[] armor, ItemStack offHand, InventoryStatus status,
                                ProfileType profileTypeUsed, Double health, Double maxHealth, Integer level, Float exp, Integer foodLevel,
                                Float saturation, String lastLocation) {
+        this(contents, armor, offHand, null, status, profileTypeUsed, health, maxHealth, level, exp, foodLevel,
+                saturation, lastLocation);
+    }
+
+    PlayerInventoryData(ItemStack[] contents, ItemStack[] armor, ItemStack offHand, ItemStack[] enderChest,
+                        InventoryStatus status, ProfileType profileTypeUsed, Double health, Double maxHealth, Integer level,
+                        Float exp, Integer foodLevel, Float saturation, String lastLocation) {
         this.contents = contents;
         this.armor = armor;
         this.offHand = offHand;
+        this.enderChest = enderChest;
         this.status = status;
         this.profileTypeUsed = profileTypeUsed;
 

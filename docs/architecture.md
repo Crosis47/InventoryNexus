@@ -38,7 +38,7 @@ A bounded queue includes both running and waiting work. Operations on the same U
 
 MariaDB uses one advisory writer lease per database and prefix. At startup it verifies the installation identity, replays the pending journal, and loads profile records into memory. Player admission checks the lease from the async pre-login thread. Workers commit journal entries in order and retry transient failures. An unrecoverable error such as a lost lease pauses future transitions and retains the pending edits for startup replay. Gameplay does no JDBC work on the server thread.
 
-The staging path keeps the profile working set in memory and uses one MariaDB instance per database and table prefix. Production-sized memory and throughput validation remains open. MariaDB inventory history provides read-only snapshots. Durable history restores remain a later phase.
+The staging path keeps the profile working set in memory and uses one MariaDB instance per database and table prefix. Production-sized memory and throughput validation remains open.
 
 ### MariaDB integration tests
 
@@ -71,11 +71,13 @@ The checkpoint service uses Paper's native player save, which records the active
 
 History is opt-in and uses three versioned tables separate from current inventories. Each snapshot records a player UUID, world and mode at capture, the canonical profile owners of its inventory fields, and its trigger. An auto-increment ID orders snapshots captured in the same millisecond. The payload uses Paper's versioned item bytes and preserves inventory, armor, offhand, ender chest, and cursor contents for managed shares. Identical payloads share a SHA-256 content key across events and players. [Paper item serialization API](https://jd.papermc.io/paper/1.21.10/org/bukkit/inventory/ItemStack.html#serializeItemsAsBytes(org.bukkit.inventory.ItemStack%5B%5D))
 
-History captures read live data on the server thread. Periodic checks run at most twice per tick and skip unchanged inventory contents. History JDBC work has a separate bounded queue and shares the MariaDB connection pool. Accepted captures drain on clean shutdown. Changes since the last persisted snapshot can be lost during abrupt downtime. The active profile journal and native crash checkpoints continue to handle current state.
+History captures read live data on the server thread. Periodic checks run at most twice per tick. Every trigger skips Spectator mode and compares the inventory with the last accepted snapshot for the same ownership layout. The MariaDB check also suppresses unchanged captures after reconnect or restart. Lists hide repeats from older versions before applying pagination and preserve direct ID lookups. History JDBC work has a separate bounded queue and shares the MariaDB connection pool. Accepted captures drain on clean shutdown. The active profile journal and native crash checkpoints handle current state.
 
 The default 48-hour retention prunes snapshots and unreferenced payloads in bounded transactions. It keeps the newest snapshot at or before the cutoff for each player and ownership layout. Read-only commands expose status, recent snapshot pages, manual capture, and saved item slots.
 
 Timestamp inspection uses the existing player/time index. It selects only rows at or before the requested time and breaks millisecond ties by descending snapshot ID. ID and time lookups verify the payload hash. Comparisons require matching captured profile owners, including for a live comparison where InventoryNexus resolves the player's current profile owners. Each section is compared by full item identity and quantity so slot moves or stack splits alone do not count as item gains or losses.
+
+Confirmed restores require the same online player and owners for the captured carried sections. A fresh pre-restore snapshot is committed even when its payload matches the latest snapshot. InventoryNexus rechecks the target session, ownership, carried items and viewer permissions after the backup commits. It then uses the live editor's replacement and rollback path.
 
 **Historical validation recorded by 2026-12-08.** All 68 tests passed, including MariaDB checks for deduplication, stable ordering, bounded cleanup, and retention anchors. A disposable Paper 26.3 server enabled history on an initialized unprefixed MariaDB database. A simulated Java client verified periodic deduplication through location changes, outgoing world and mode snapshots, and pre-death inventory capture. Manual capture and lookup worked in the console. After restart, lookup still returned the death snapshot, and Paper reconstructed nested shulker contents and persistent item data from the periodic payload.
 

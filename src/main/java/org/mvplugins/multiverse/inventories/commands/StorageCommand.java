@@ -2,7 +2,9 @@ package org.mvplugins.multiverse.inventories.commands;
 
 import co.aikar.commands.annotation.CommandPermission;
 import co.aikar.commands.annotation.Description;
+import co.aikar.commands.annotation.Optional;
 import co.aikar.commands.annotation.Subcommand;
+import co.aikar.commands.annotation.Syntax;
 import jakarta.inject.Inject;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
@@ -11,20 +13,18 @@ import org.mvplugins.multiverse.inventories.internal.command.queue.CommandQueueM
 import org.mvplugins.multiverse.inventories.internal.command.queue.CommandQueuePayload;
 import org.mvplugins.multiverse.inventories.internal.locale.message.Message;
 
-import java.io.IOException;
-import java.util.logging.Level;
-
 @Service
 final class StorageCommand extends InventoriesCommand {
 
-    private static final String RESET_PERMISSION = "inventorynexus.storage.reset";
     private final MultiverseInventories plugin;
     private final CommandQueueManager confirmations;
+    private final SeasonalReset reset;
 
     @Inject
-    StorageCommand(MultiverseInventories plugin, CommandQueueManager confirmations) {
+    StorageCommand(MultiverseInventories plugin, CommandQueueManager confirmations, SeasonalReset reset) {
         this.plugin = plugin;
         this.confirmations = confirmations;
+        this.reset = reset;
     }
 
     @Subcommand("storage")
@@ -35,27 +35,26 @@ final class StorageCommand extends InventoriesCommand {
     }
 
     @Subcommand("storage reset")
-    @CommandPermission(RESET_PERMISSION)
+    @CommandPermission(SeasonalReset.PERMISSION)
     @Description("Schedule a backed-up reset of InventoryNexus MariaDB data for the next restart.")
-    void onReset(MVCommandIssuer issuer) {
-        var storage = plugin.getStorageRuntime();
-        if (!storage.usesMariaDb()) {
-            issuer.sendError("Seasonal database reset requires active MariaDB storage.");
+    @Syntax("[--clear-advancements]")
+    void onReset(MVCommandIssuer issuer, @Optional String option) {
+        if (!reset.available()) {
+            issuer.sendError(SeasonalReset.REQUIRES_MARIADB);
             return;
         }
-        confirmations.addToQueue(CommandQueuePayload.issuer(issuer, RESET_PERMISSION)
+        boolean clearAdvancements = "--clear-advancements".equals(option);
+        if (option != null && !clearAdvancements) {
+            issuer.sendError("Usage: /inventorynexus storage reset [--clear-advancements]");
+            return;
+        }
+        String advancements = clearAdvancements
+                ? "Server-wide advancement progress will be archived and cleared. "
+                : "Server-wide advancement progress will be kept. ";
+        confirmations.addToQueue(CommandQueuePayload.issuer(issuer, SeasonalReset.PERMISSION)
                 .prompt(Message.of("Reset all InventoryNexus MariaDB profiles, name records, and history at the next restart? "
-                        + "InventoryNexus backs up these tables before clearing them."))
-                .action(() -> {
-                    try {
-                        storage.scheduleSeasonalReset();
-                        issuer.sendInfo("Seasonal database reset scheduled. Restart the server to apply it.");
-                    } catch (IOException failure) {
-                        plugin.getLogger().log(Level.WARNING, "Could not schedule an InventoryNexus seasonal reset", failure);
-                        issuer.sendError("Could not save the seasonal reset request. See the server log.");
-                    } catch (IllegalStateException failure) {
-                        issuer.sendError(failure.getMessage());
-                    }
-                }));
+                        + "InventoryNexus backs up these tables. " + advancements
+                        + "On first login, players start at world spawn with fresh inventories and stats."))
+                .action(() -> reset.schedule(issuer, clearAdvancements)));
     }
 }

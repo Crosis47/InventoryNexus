@@ -30,6 +30,7 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.share.Sharables;
+import org.mvplugins.multiverse.inventories.util.PlayerStats;
 
 import java.util.HashMap;
 import java.util.ArrayList;
@@ -51,7 +52,7 @@ import java.util.function.BooleanSupplier;
 @Service
 public final class InventoryDataProvider {
 
-    private static final List<Sharable<?>> DISPLAY = List.of(Sharables.INVENTORY, Sharables.ARMOR, Sharables.OFF_HAND,
+    private static final List<Sharable<?>> DISPLAY = List.of(Sharables.INVENTORY, Sharables.ARMOR, Sharables.OFF_HAND, Sharables.ENDER_CHEST,
             Sharables.HEALTH, Sharables.MAX_HEALTH, Sharables.LEVEL, Sharables.EXPERIENCE, Sharables.FOOD_LEVEL,
             Sharables.SATURATION, Sharables.LAST_LOCATION);
 
@@ -121,10 +122,15 @@ public final class InventoryDataProvider {
         });
     }
 
-    /** Loads only the selected ownership scope, including its authoritative live shares. */
+    /** Loads a selected group or the effective inventory for a selected world and mode. */
     public CompletableFuture<InventorySnapshot> loadProfile(ProfileKey profile) {
         return onServer(() -> beginLoad(profile.getOfflinePlayer(), profile.getDataName(), profile.getProfileType(),
                 profile)).thenCompose(future -> future);
+    }
+
+    public boolean hasWorldOwnedData(ProfileKey world) {
+        var owners = layout(ownership.policy(), world.getOfflinePlayer(), world.getDataName(), world.getProfileType()).owners();
+        return DISPLAY.stream().map(owners::get).anyMatch(key -> key != null && key.getContainerType() == ContainerType.WORLD);
     }
 
     private CompletableFuture<String> resolveWorld(String world) {
@@ -164,6 +170,7 @@ public final class InventoryDataProvider {
             liveData.put(Sharables.INVENTORY, InventorySlots.copy(inv.getStorageContents(), 36));
             liveData.put(Sharables.ARMOR, InventorySlots.copy(inv.getArmorContents(), 4));
             liveData.put(Sharables.OFF_HAND, InventorySlots.copy(inv.getItemInOffHand()));
+            liveData.put(Sharables.ENDER_CHEST, InventorySlots.read(online, Sharables.ENDER_CHEST));
             liveData.put(Sharables.HEALTH, online.getHealth());
             liveData.put(Sharables.MAX_HEALTH, online.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH).getValue());
             liveData.put(Sharables.LEVEL, online.getLevel());
@@ -172,7 +179,7 @@ public final class InventoryDataProvider {
             liveData.put(Sharables.SATURATION, online.getSaturation());
             liveData.put(Sharables.LAST_LOCATION, online.getLocation());
         }
-        if (profile != null) {
+        if (profile != null && profile.getContainerType() == ContainerType.GROUP) {
             var configured = configuredShares(policy, target, profile);
             return source.findPlayerProfile(profile).thenCompose(stored -> onServer(() -> {
                 var owners = new HashMap<Sharable<?>, ProfileKey>();
@@ -199,16 +206,17 @@ public final class InventoryDataProvider {
                         policy.settings().optionalShares().contains(Sharables.LAST_LOCATION)), profile);
             }));
         }
-        if (active != null && (active.world().equalsIgnoreCase(world) || online.getWorld().getName().equalsIgnoreCase(world))
+        if (active != null && (requested != null || !ProfileTypes.SPECTATOR.equals(policy.settings().type(active.mode())))
+                && (active.world().equalsIgnoreCase(world) || online.getWorld().getName().equalsIgnoreCase(world))
                 && (requested == null || requested.equals(policy.settings().type(active.mode())))) {
             var layout = new Layout(policy.settings().type(active.mode()), liveRoutes);
             return CompletableFuture.completedFuture(new InventorySnapshot(target.getUniqueId(), world, layout.type(),
                     layout.owners(), liveRoutes, online, active, physical, true,
-                    data(liveData, InventoryStatus.LIVE_INVENTORY, layout.type(), true)));
+                    data(liveData, InventoryStatus.LIVE_INVENTORY, layout.type(), true), profile));
         }
 
         var layouts = requested == null
-                ? List.of(GameMode.SURVIVAL, GameMode.CREATIVE, GameMode.ADVENTURE, GameMode.SPECTATOR).stream()
+                ? List.of(GameMode.SURVIVAL, GameMode.CREATIVE, GameMode.ADVENTURE).stream()
                     .map(policy.settings()::type).distinct().map(type -> layout(policy, target, world, type)).toList()
                 : List.of(layout(policy, target, world, requested));
         var reads = new ProfileReads(liveRoutes);
@@ -226,20 +234,16 @@ public final class InventoryDataProvider {
             var status = status(hasLive, hasStored);
             return new InventorySnapshot(target.getUniqueId(), world, layout.type(), layout.owners(), liveRoutes,
                     online, active, physical, false, data(values, status, layout.type(),
-                    policy.settings().optionalShares().contains(Sharables.LAST_LOCATION)));
+                    policy.settings().optionalShares().contains(Sharables.LAST_LOCATION)), profile);
         })));
     }
 
     private Set<Sharable<?>> configuredShares(ProfileOwnership.Policy policy, OfflinePlayer target, ProfileKey profile) {
         var worlds = new HashSet<String>();
-        if (profile.getContainerType() == ContainerType.WORLD) {
-            worlds.add(profile.getDataName());
-        } else {
-            var group = groups.getGroup(profile.getDataName());
-            if (group != null) {
-                worlds.addAll(group.getApplicableWorlds());
-                Bukkit.getWorlds().forEach(world -> worlds.add(world.getName()));
-            }
+        var group = groups.getGroup(profile.getDataName());
+        if (group != null) {
+            worlds.addAll(group.getApplicableWorlds());
+            Bukkit.getWorlds().forEach(world -> worlds.add(world.getName()));
         }
         var shares = new HashSet<Sharable<?>>();
         worlds.forEach(world -> layout(policy, target, world, profile.getProfileType()).owners().forEach((share, owner) -> {
@@ -357,7 +361,8 @@ public final class InventoryDataProvider {
         return new PlayerInventoryData(
                 InventorySlots.copy((ItemStack[]) values.get(Sharables.INVENTORY), 36),
                 InventorySlots.copy((ItemStack[]) values.get(Sharables.ARMOR), 4),
-                InventorySlots.copy((ItemStack) values.get(Sharables.OFF_HAND)), status, type,
+                InventorySlots.copy((ItemStack) values.get(Sharables.OFF_HAND)),
+                InventorySlots.copy((ItemStack[]) values.get(Sharables.ENDER_CHEST), PlayerStats.ENDER_CHEST_SIZE), status, type,
                 (Double) values.get(Sharables.HEALTH), (Double) values.get(Sharables.MAX_HEALTH),
                 (Integer) values.get(Sharables.LEVEL), (Float) values.get(Sharables.EXPERIENCE),
                 (Integer) values.get(Sharables.FOOD_LEVEL), (Float) values.get(Sharables.SATURATION), locationText);
@@ -375,8 +380,10 @@ public final class InventoryDataProvider {
                 || !Objects.equals(snapshot.active(), checkpoints.activeOwner(current)))) {
             return false;
         }
-        // An explicitly selected profile keeps its key even when its configuration changes.
-        return live.equals(snapshot.liveOwners()) && (snapshot.selectedProfile() != null || snapshot.directLive()
+        // A selected group keeps its exact key. World selections follow the same routes as game play.
+        boolean exactGroup = snapshot.selectedProfile() != null
+                && snapshot.selectedProfile().getContainerType() == ContainerType.GROUP;
+        return live.equals(snapshot.liveOwners()) && (exactGroup || snapshot.directLive()
                 || layout(policy, target, snapshot.world(), snapshot.type()).owners().equals(snapshot.owners()));
     }
 
@@ -469,13 +476,20 @@ public final class InventoryDataProvider {
             if (!InventoryCommands.canUse(editor, InventoryCommands.MODIFY_PERMISSION)) {
                 throw new InventoryProfileChange.Refused("You no longer have permission to modify this inventory.");
             }
-            return commit(snapshot, original, revised);
+            var changed = original.changes(revised, snapshot.owners());
+            if (changed.stream().anyMatch(change -> !InventoryCommands.canEditShare(editor, snapshot, change.share()))) {
+                throw new InventoryProfileChange.Refused("Your own live inventory is read-only in the editor.");
+            }
+            return commit(snapshot, changed);
         }).thenCompose(future -> future);
     }
 
     private CompletableFuture<EditResult> commit(InventorySnapshot snapshot, InventorySlots original,
                                                  InventorySlots revised) {
-        var changed = original.changes(revised, snapshot.owners());
+        return commit(snapshot, original.changes(revised, snapshot.owners()));
+    }
+
+    private CompletableFuture<EditResult> commit(InventorySnapshot snapshot, List<InventoryProfileChange> changed) {
         if (changed.isEmpty()) {
             return CompletableFuture.completedFuture(EditResult.UNCHANGED);
         }
@@ -485,6 +499,26 @@ public final class InventoryDataProvider {
             throw InventoryProfileChange.conflict();
         }
         return commitChanges(snapshot.target(), snapshot.session(), snapshot.active(), snapshot.liveOwners(), changed);
+    }
+
+    public void validateLiveRestore(InventorySnapshot snapshot) {
+        var target = snapshot.session();
+        if (!snapshot.directLive() || target == null || !Objects.equals(snapshot.active(), snapshot.physical())
+                || !checkpoints.isActiveSession(target) || !isCurrent(snapshot, target)
+                || checkpoints.hasInventoryEdit(snapshot.target()) || checkpoints.hasQuitCustody(snapshot.target())
+                || target.isDead() || !target.getItemOnCursor().isEmpty()) {
+            throw new InventoryProfileChange.Refused("The target inventory is busy or its active profile changed. Reopen the snapshot and retry.");
+        }
+    }
+
+    /** Applies the replacement after history has durably saved the recovery snapshot. */
+    public CompletableFuture<EditResult> restoreLive(InventorySnapshot snapshot, InventorySlots replacement, Runnable recheck) {
+        return onServer(() -> {
+            validateLiveRestore(snapshot);
+            recheck.run();
+            var changes = InventorySlots.of(snapshot.data()).changes(replacement, snapshot.liveOwners());
+            return changes.isEmpty() ? EditResult.UNCHANGED : applyLiveChanges(snapshot.session(), changes, false);
+        });
     }
 
     private CompletableFuture<EditResult> commitChanges(UUID target, Player online, PlayerInventoryCheckpoints.Owner active,
@@ -503,30 +537,7 @@ public final class InventoryDataProvider {
                 if (online.isDead() || !online.getItemOnCursor().isEmpty()) {
                     throw InventoryProfileChange.conflict();
                 }
-                var retained = live.stream().map(change -> InventorySlots.read(online, change.share())).toList();
-                var replacements = new ArrayList<>();
-                for (int index = 0; index < live.size(); index++) {
-                    replacements.add(live.get(index).merge(retained.get(index)));
-                }
-                history.capture(online, HistoryTrigger.ADMIN_EDIT);
-                int index = 0;
-                try {
-                    for (; index < live.size(); index++) {
-                        InventorySlots.write(online, live.get(index).share(), replacements.get(index));
-                    }
-                } catch (RuntimeException failure) {
-                    for (; index >= 0; index--) {
-                        try {
-                            InventorySlots.write(online, live.get(index).share(), retained.get(index));
-                        } catch (RuntimeException rollback) {
-                            failure.addSuppressed(rollback);
-                        }
-                    }
-                    throw failure;
-                }
-                online.updateInventory();
-                return CompletableFuture.completedFuture(checkpoints.saveInventoryEdit(online)
-                        ? EditResult.APPLIED_LIVE : EditResult.LIVE_SAVE_DEFERRED);
+                return CompletableFuture.completedFuture(applyLiveChanges(online, live, true));
             }
             var policy = ownership.policy();
             var writes = new HashSet<ProfileKey>();
@@ -546,6 +557,34 @@ public final class InventoryDataProvider {
         }, changed);
         checkpoints.trackInventoryEdit(target, write);
         return write.thenApply(ignored -> online == null ? EditResult.SAVED_FOR_LOGIN : EditResult.SAVED);
+    }
+
+    private EditResult applyLiveChanges(Player target, List<InventoryProfileChange> changes, boolean captureEditHistory) {
+        var retained = changes.stream().map(change -> InventorySlots.read(target, change.share())).toList();
+        var replacements = new ArrayList<>();
+        for (int index = 0; index < changes.size(); index++) {
+            replacements.add(changes.get(index).merge(retained.get(index)));
+        }
+        if (captureEditHistory) {
+            history.capture(target, HistoryTrigger.ADMIN_EDIT);
+        }
+        int index = 0;
+        try {
+            for (; index < changes.size(); index++) {
+                InventorySlots.write(target, changes.get(index).share(), replacements.get(index));
+            }
+        } catch (RuntimeException failure) {
+            for (; index >= 0; index--) {
+                try {
+                    InventorySlots.write(target, changes.get(index).share(), retained.get(index));
+                } catch (RuntimeException rollback) {
+                    failure.addSuppressed(rollback);
+                }
+            }
+            throw failure;
+        }
+        target.updateInventory();
+        return checkpoints.saveInventoryEdit(target) ? EditResult.APPLIED_LIVE : EditResult.LIVE_SAVE_DEFERRED;
     }
 
     /** Compatibility entry point for a caller supplying a complete replacement. */

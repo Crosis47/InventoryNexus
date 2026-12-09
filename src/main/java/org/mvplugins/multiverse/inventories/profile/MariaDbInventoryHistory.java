@@ -122,7 +122,8 @@ final class MariaDbInventoryHistory implements HistoryStore {
             byte[] bytes = capture.payload();
             String hash = payloadHash(capture.formatVersion(), capture.dataVersion(), bytes);
             String stream = hash(capture.owners().getBytes(StandardCharsets.UTF_8));
-            if (capture.trigger() == HistoryTrigger.PERIODIC && latestHash(queries, capture.player(), stream).filter(hash::equals).isPresent()) {
+            if (capture.trigger() != HistoryTrigger.PRE_RESTORE
+                    && latestHash(queries, capture.player(), stream, capture.capturedAt()).filter(hash::equals).isPresent()) {
                 return OptionalLong.empty();
             }
             queries.execute("""
@@ -138,9 +139,12 @@ final class MariaDbInventoryHistory implements HistoryStore {
         });
     }
 
-    private Optional<String> latestHash(MariaDbQueries queries, UUID player, String stream) throws SQLException {
-        return queries.read("SELECT payload_hash FROM " + snapshots + " WHERE player_uuid = ? AND stream_hash = ?"
-                        + " ORDER BY captured_ms DESC, id DESC LIMIT 1", row -> row.getString(1), player.toString(), stream)
+    private Optional<String> latestHash(MariaDbQueries queries, UUID player, String stream, Instant captureTime) throws SQLException {
+        return queries.read("""
+                SELECT payload_hash FROM %s WHERE player_uuid = ? AND stream_hash = ?
+                    AND captured_ms <= ? AND game_mode <> 'SPECTATOR'
+                ORDER BY captured_ms DESC, id DESC LIMIT 1
+                """.formatted(snapshots), row -> row.getString(1), player.toString(), stream, captureTime.toEpochMilli())
                 .stream().findFirst();
     }
 
@@ -155,7 +159,7 @@ final class MariaDbInventoryHistory implements HistoryStore {
                 SELECT players.player_uuid, s.player_name
                 FROM (SELECT DISTINCT player_uuid FROM %s) players
                 JOIN %s s ON s.id = (
-                    SELECT latest.id FROM %s latest WHERE latest.player_uuid = players.player_uuid
+                    SELECT latest.id FROM %s latest WHERE latest.player_uuid = players.player_uuid AND latest.game_mode <> 'SPECTATOR'
                     ORDER BY latest.captured_ms DESC, latest.id DESC LIMIT 1
                 )
                 ORDER BY LOWER(s.player_name), players.player_uuid LIMIT ? OFFSET ?
@@ -167,7 +171,7 @@ final class MariaDbInventoryHistory implements HistoryStore {
     public CompletableFuture<List<Layout>> listLayouts(UUID player) {
         return submit("list inventory history profile layouts", false, queries -> queries.read("""
                 SELECT s.stream_hash, s.owners
-                FROM (SELECT MAX(id) AS id FROM %s WHERE player_uuid = ? GROUP BY stream_hash) layouts
+                FROM (SELECT MAX(id) AS id FROM %s WHERE player_uuid = ? AND game_mode <> 'SPECTATOR' GROUP BY stream_hash) layouts
                 JOIN %s s ON s.id = layouts.id
                 """.formatted(snapshots, snapshots), row -> new Layout(row.getString(1), row.getString(2)), player.toString()));
     }
@@ -188,9 +192,19 @@ final class MariaDbInventoryHistory implements HistoryStore {
         var parameters = new ArrayList<Object>(values);
         parameters.add(pageLimit(limit));
         parameters.add(Math.max(0, offset));
-        return submit("list inventory snapshots", false, queries -> queries.read(
-                "SELECT " + ENTRY_COLUMNS + " FROM " + snapshots + " s WHERE s.player_uuid = ?" + filter
-                        + " ORDER BY s.captured_ms DESC, s.id DESC LIMIT ? OFFSET ?",
+        // Existing duplicate rows remain addressable by ID. List the first row of each unchanged run.
+        return submit("list inventory snapshots", false, queries -> queries.read("""
+                SELECT %s FROM (
+                    SELECT id FROM (
+                        SELECT s.id, s.captured_ms, s.payload_hash, s.trigger_name,
+                            LAG(s.payload_hash) OVER (PARTITION BY s.stream_hash ORDER BY s.captured_ms, s.id) AS earlier_hash
+                        FROM %s s WHERE s.player_uuid = ? AND s.game_mode <> 'SPECTATOR' %s
+                    ) candidates
+                    WHERE earlier_hash IS NULL OR payload_hash <> earlier_hash OR trigger_name = 'PRE_RESTORE'
+                    ORDER BY captured_ms DESC, id DESC LIMIT ? OFFSET ?
+                ) selected JOIN %s s ON s.id = selected.id
+                ORDER BY s.captured_ms DESC, s.id DESC
+                """.formatted(ENTRY_COLUMNS, snapshots, filter, snapshots),
                 MariaDbInventoryHistory::readEntry, parameters.toArray()));
     }
 
@@ -205,7 +219,10 @@ final class MariaDbInventoryHistory implements HistoryStore {
 
     @Override
     public CompletableFuture<Optional<Snapshot>> findAtOrBefore(UUID player, Instant cutoff) {
-        return findSnapshot("s.player_uuid = ? AND s.captured_ms <= ? ORDER BY s.captured_ms DESC, s.id DESC LIMIT 1",
+        return findSnapshot("""
+                s.player_uuid = ? AND s.captured_ms <= ? AND s.game_mode <> 'SPECTATOR'
+                ORDER BY s.captured_ms DESC, s.id DESC LIMIT 1
+                """,
                 player.toString(), cutoff.toEpochMilli());
     }
 
@@ -241,6 +258,7 @@ final class MariaDbInventoryHistory implements HistoryStore {
             var expired = queries.read("""
                     SELECT s.id FROM %s s WHERE s.captured_ms < ? AND EXISTS (
                         SELECT 1 FROM %s newer WHERE newer.player_uuid = s.player_uuid AND newer.stream_hash = s.stream_hash
+                        AND (s.game_mode = 'SPECTATOR' OR newer.game_mode <> 'SPECTATOR')
                         AND newer.captured_ms >= s.captured_ms AND newer.captured_ms <= ?
                         AND (newer.captured_ms > s.captured_ms OR newer.id > s.id)
                     ) ORDER BY s.captured_ms, s.id LIMIT ?

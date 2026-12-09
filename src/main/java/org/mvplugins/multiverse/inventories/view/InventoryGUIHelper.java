@@ -14,11 +14,11 @@ import org.jetbrains.annotations.Nullable;
 import org.jvnet.hk2.annotations.Service;
 import jakarta.inject.Inject;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
+import org.mvplugins.multiverse.inventories.util.PlayerStats;
 
 import java.util.List;
 import java.text.DecimalFormat;
 import java.util.ArrayList;
-import java.util.Collections;
 
 /**
  * A helper class for creating and validating items within the custom inventory GUIs.
@@ -52,15 +52,42 @@ public final class InventoryGUIHelper {
      */
     @ApiStatus.AvailableSince("5.2")
     public ItemStack createFillerItem(Material material, String name, String lore) {
+        return createFillerItem(material, name, List.of(lore));
+    }
+
+    ItemStack createFillerItem(Material material, String name, List<String> lore) {
         ItemStack item = new ItemStack(material);
         ItemMeta meta = item.getItemMeta();
         if (meta != null) {
             meta.setDisplayName(ChatColor.GOLD + name);
-            meta.setLore(Collections.singletonList(ChatColor.GRAY + lore));
+            meta.setLore(lore.stream().map(line -> ChatColor.GRAY + line).toList());
             meta.getPersistentDataContainer().set(IS_FILLER_KEY, PersistentDataType.BYTE, (byte) 1); // store 1 for true
             item.setItemMeta(meta);
         }
         return item;
+    }
+
+    ItemStack enderChestSlot(ItemStack item, int slot, boolean editable) {
+        return item == null || item.isEmpty()
+                ? createFillerItem(Material.PURPLE_STAINED_GLASS_PANE, "Ender Chest Slot " + (slot + 1),
+                        editable ? "Select an item to place here." : "Empty")
+                : item.clone();
+    }
+
+    void populateEnderChest(Inventory inventory, ItemStack[] items, boolean editable) {
+        for (int slot = 0; slot < 45; slot++) {
+            inventory.setItem(slot, slot >= PlayerStats.ENDER_CHEST_SIZE ? null
+                    : enderChestSlot(items[slot], slot, editable));
+        }
+    }
+
+    ItemStack inventoryTab(boolean showingChest, List<String> instructions) {
+        return createFillerItem(showingChest ? Material.CHEST : Material.ENDER_CHEST,
+                showingChest ? "Player Inventory" : "Ender Chest", instructions);
+    }
+
+    ItemStack exitItem(boolean editable) {
+        return createFillerItem(Material.BARRIER, "Exit", editable ? "Close the editor and save changes" : "Close the inventory");
     }
 
     /**
@@ -139,13 +166,19 @@ public final class InventoryGUIHelper {
     /**
      * Creates the appropriate filler item for a given special slot in the custom GUI.
      *
-     * @param slot The raw slot number (36-40).
+     * @param slot The raw slot number in the inventory view.
      * @return The specific filler ItemStack for that slot.
      *
      * @since 5.2
      */
     @ApiStatus.AvailableSince("5.2")
     public ItemStack createFillerItemForSlot(int slot, boolean isModifiable) {
+        if (slot >= 0 && slot < 36) {
+            boolean hotbar = slot < 9;
+            String name = hotbar ? "Hotbar Slot " + (slot + 1) : "Inventory Slot " + (slot - 8);
+            return createFillerItem(hotbar ? Material.LIGHT_GRAY_STAINED_GLASS_PANE : Material.GRAY_STAINED_GLASS_PANE,
+                    name, isModifiable ? "Select an item to place here." : "Empty");
+        }
         String helmetLore = isModifiable ? "Place Helmet Here" : "No Helmet";
         String chestplateLore = isModifiable ? "Place Chestplate Here" : "No Chestplate";
         String leggingsLore = isModifiable ? "Place Leggings Here" : "No Leggings";
@@ -230,7 +263,7 @@ public final class InventoryGUIHelper {
      * @return The actual item or a generated filler item.
      */
     private ItemStack getOrFillItem(ItemStack item, int slot, boolean isModifiable) {
-        if (item == null || item.getType() == Material.AIR) {
+        if (item == null || item.isEmpty()) {
             return createFillerItemForSlot(slot, isModifiable);
         }
         return item;
@@ -248,11 +281,11 @@ public final class InventoryGUIHelper {
     public void populateInventoryGUI(@NotNull Inventory inv,
                                      @NotNull PlayerInventoryData playerInventoryData,
                                      boolean isModifiable) {
-        // Fill main inventory slots (0–35)
-        if (playerInventoryData.contents != null) {
-            for (int i = 0; i < Math.min(playerInventoryData.contents.length, 36); i++) {
-                inv.setItem(i, playerInventoryData.contents[i]);
-            }
+        // Bukkit storage order places the nine hotbar slots first.
+        for (int slot = 0; slot < 36; slot++) {
+            var contents = playerInventoryData.contents;
+            var item = contents != null && slot < contents.length ? contents[slot] : null;
+            inv.setItem(slot, getOrFillItem(item, slot, isModifiable));
         }
         // Armor slot mapping for display in the GUI and add fillers if empty
         // GUI Slots: 36=Helmet, 37=Chestplate, 38=Leggings, 39=Boots

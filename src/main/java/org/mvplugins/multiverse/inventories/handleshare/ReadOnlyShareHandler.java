@@ -1,7 +1,9 @@
 package org.mvplugins.multiverse.inventories.handleshare;
 
 import org.bukkit.Location;
+import org.bukkit.attribute.Attribute;
 import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerTeleportEvent.TeleportCause;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.destination.LastLocationService;
 import org.mvplugins.multiverse.inventories.event.ReadOnlyShareHandlingEvent;
@@ -16,6 +18,7 @@ import org.bukkit.inventory.ItemStack;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.share.Shares;
+import org.mvplugins.multiverse.inventories.view.InventorySlots;
 
 import java.util.Arrays;
 import java.util.ArrayList;
@@ -27,6 +30,12 @@ import java.util.function.BooleanSupplier;
 
 public final class ReadOnlyShareHandler extends ShareHandler {
 
+    private static final List<Sharable<?>> SEASON_DEFAULTS = List.of(
+            Sharables.INVENTORY, Sharables.ARMOR, Sharables.OFF_HAND, Sharables.ENDER_CHEST, Sharables.POTIONS,
+            Sharables.MAX_HEALTH, Sharables.LEVEL, Sharables.EXPERIENCE, Sharables.TOTAL_EXPERIENCE,
+            Sharables.FOOD_LEVEL, Sharables.SATURATION, Sharables.EXHAUSTION,
+            Sharables.MAXIMUM_AIR, Sharables.REMAINING_AIR, Sharables.FALL_DISTANCE, Sharables.FIRE_TICKS);
+
     private final String world;
     private final ProfileType mode;
     private SavedInventoryOwners carried;
@@ -34,6 +43,8 @@ public final class ReadOnlyShareHandler extends ShareHandler {
     private Map<String, Map<Integer, String>> editedSlots;
     private BooleanSupplier refreshStillCurrent;
     private Location bulkLocation;
+    private boolean seasonalReset;
+    private boolean seasonalDefaultsApplied;
 
     public ReadOnlyShareHandler(MultiverseInventories inventories, Player player) {
         this(inventories, player, player.getWorld().getName(), ProfileTypes.forPlayer(player));
@@ -56,6 +67,37 @@ public final class ReadOnlyShareHandler extends ShareHandler {
         var handler = new ReadOnlyShareHandler(inventories, player);
         handler.carried = carried;
         return handler.handleSharingWithOutcome().join();
+    }
+
+    public static ShareTransitionOutcome startSeason(MultiverseInventories inventories, Player player) {
+        var handler = new ReadOnlyShareHandler(inventories, player);
+        handler.seasonalReset = true;
+        var outcome = handler.handleSharingWithOutcome().join();
+        if (outcome != ShareTransitionOutcome.VETOED) {
+            handler.resetSeasonalDefaults();
+            var world = player.getWorld();
+            var spawn = world.getSpawnLocation();
+            if (!spawn.equals(player.getLocation()) && (!player.teleport(spawn, TeleportCause.PLUGIN)
+                    || !world.equals(player.getWorld()))) {
+                throw new IllegalStateException("Could not move the player to their world spawn for the seasonal reset");
+            }
+        }
+        return outcome;
+    }
+
+    private void resetSeasonalDefaults() {
+        if (seasonalDefaultsApplied) {
+            return;
+        }
+        var defaults = new ProfileDataSnapshot();
+        for (var share : SEASON_DEFAULTS) {
+            share.getHandler().updatePlayer(player, defaults);
+        }
+        player.setHealth(player.getAttribute(Attribute.MAX_HEALTH).getValue());
+        player.setAbsorptionAmount(0);
+        player.setRespawnLocation(null);
+        player.setItemOnCursor(null);
+        seasonalDefaultsApplied = true;
     }
 
     /** Reloads only the active shares affected by a confirmed bulk edit. */
@@ -85,7 +127,7 @@ public final class ReadOnlyShareHandler extends ShareHandler {
     public static ShareTransitionOutcome reloadEditedInventory(MultiverseInventories inventories, Player player,
                                                                  SavedInventoryOwners source, Map<String, Map<Integer, String>> pending) {
         var routes = new LinkedHashMap<ProfileKey, Shares>();
-        for (var share : List.of(Sharables.INVENTORY, Sharables.ARMOR, Sharables.OFF_HAND)) {
+        for (var share : InventorySlots.SHARES) {
             var key = source.readOwner(share);
             if (key != null && pending.containsKey(InventoryProfileChange.reloadToken(key, share))) {
                 routes.computeIfAbsent(key, ignored -> Sharables.noneOf()).add(share);
@@ -143,6 +185,13 @@ public final class ReadOnlyShareHandler extends ShareHandler {
 
     @Override
     protected void applyIncoming(PersistingProfile route, PlayerProfile incoming) {
+        if (seasonalReset) {
+            // Reads and the transition veto have completed before touching the player's old state.
+            resetSeasonalDefaults();
+            var shares = Sharables.fromShares(route.getShares());
+            shares.remove(Sharables.LAST_LOCATION);
+            route = new PersistingProfile(shares, route.getProfileKey());
+        }
         if (refreshStillCurrent != null && route.getShares().contains(Sharables.LAST_LOCATION)) {
             var shares = Sharables.fromShares(route.getShares());
             shares.remove(Sharables.LAST_LOCATION);

@@ -196,7 +196,8 @@ final class ShareHandleListener implements MVInvListener {
             }
             boolean policyChanged = carried.filter(saved -> !saved.reads().equals(
                     SavedInventoryOwners.capture(ownership.policy(), player, source.world(), source.mode()).reads())).isPresent();
-            var outcome = pendingLoad || reset.isPresent()
+            var outcome = reset.isPresent() ? ReadOnlyShareHandler.startSeason(inventories, player)
+                    : pendingLoad
                     ? new ReadOnlyShareHandler(inventories, player).handleSharingWithOutcome().join()
                     : policyChanged ? ReadOnlyShareHandler.restoreAfterPolicyChange(inventories, player, carried.orElseThrow())
                     : reconcileSavedOwner(player, source);
