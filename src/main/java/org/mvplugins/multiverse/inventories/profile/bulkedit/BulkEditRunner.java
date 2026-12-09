@@ -41,7 +41,7 @@ public final class BulkEditRunner implements AutoCloseable {
         var result = new CompletableFuture<T>();
         synchronized (this) {
             if (closed) {
-                return CompletableFuture.failedFuture(closedError());
+                return CompletableFuture.failedFuture(new NotStarted());
             }
             activeStorage = result;
         }
@@ -116,5 +116,11 @@ public final class BulkEditRunner implements AutoCloseable {
 
     private static RejectedExecutionException closedError() {
         return new RejectedExecutionException("InventoryNexus stopped before the scheduled bulk edit work ran");
+    }
+
+    static final class NotStarted extends RejectedExecutionException {
+        NotStarted() {
+            super("InventoryNexus stopped before the bulk edit target started");
+        }
     }
 }

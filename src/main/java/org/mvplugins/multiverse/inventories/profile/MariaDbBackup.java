@@ -9,6 +9,7 @@ import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -25,6 +26,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.zip.CRC32;
+import java.util.zip.CheckedInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
@@ -33,19 +36,27 @@ import java.util.zip.ZipOutputStream;
 final class MariaDbBackup {
 
     static Path write(MariaDbQueries queries, List<String> tables, Path directory, DatabaseJournal journal,
-                      UUID installation, String reason) throws SQLException {
+                      UUID installation, String reason, UUID resetRequest) throws SQLException {
+        UUID backupId = resetRequest == null ? UUID.randomUUID() : resetRequest;
+        var target = directory.resolve(reason + "-" + installation + "-" + backupId + ".zip");
+        String generation = journal.directory().getFileName().toString();
+        String resetIdentity = resetRequest == null ? null : installation + "\n" + generation + "\n" + resetRequest;
         try {
+            // This archive may be the only copy of the old SQL rows after a committed reset.
+            if (resetIdentity != null && !Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
+                verifyResetArchive(target, resetIdentity);
+                return target;
+            }
             Files.createDirectories(directory);
-            var target = directory.resolve(reason + "-" + installation + "-" + UUID.randomUUID() + ".zip");
             var temp = Files.createTempFile(directory, "backup-", ".tmp");
             try {
                 var digests = new LinkedHashMap<String, byte[]>();
                 try (var channel = FileChannel.open(temp, StandardOpenOption.WRITE);
                      var zip = new ZipOutputStream(Channels.newOutputStream(channel))) {
+                    zip.setComment(resetIdentity);
                     writeEntry(zip, digests, "database.sql", output -> writeSql(queries, tables, installation, output));
                     writeEntry(zip, digests, "mariadb-active.id",
                             output -> output.write((installation + "\n").getBytes(StandardCharsets.UTF_8)));
-                    String generation = journal.directory().getFileName().toString();
                     if (!generation.equals(installation.toString())) {
                         writeEntry(zip, digests, "mariadb-seasonal-generation.id",
                                 output -> output.write((installation + "\n" + generation + "\n").getBytes(StandardCharsets.UTF_8)));
@@ -64,7 +75,26 @@ final class MariaDbBackup {
                 Files.deleteIfExists(temp);
             }
         } catch (IOException failure) {
-            throw new UncheckedIOException("Could not create and verify the InventoryNexus MariaDB backup", failure);
+            throw new UncheckedIOException("Could not create or verify the InventoryNexus MariaDB backup at " + target, failure);
+        }
+    }
+
+    private static void verifyResetArchive(Path archive, String resetIdentity) throws IOException {
+        try (var zip = new ZipFile(archive.toFile())) {
+            if (!resetIdentity.equals(zip.getComment()) || zip.getEntry("database.sql") == null
+                    || zip.getEntry("mariadb-active.id") == null) {
+                throw new IOException("Backup does not match the pending seasonal reset");
+            }
+            var entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                var entry = entries.nextElement();
+                try (var input = new CheckedInputStream(zip.getInputStream(entry), new CRC32())) {
+                    long size = input.transferTo(OutputStream.nullOutputStream());
+                    if (size != entry.getSize() || input.getChecksum().getValue() != entry.getCrc()) {
+                        throw new IOException("Backup verification failed for " + entry.getName());
+                    }
+                }
+            }
         }
     }
 

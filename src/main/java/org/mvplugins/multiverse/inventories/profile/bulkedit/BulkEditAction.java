@@ -13,6 +13,7 @@ import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
 import org.mvplugins.multiverse.inventories.history.InventoryHistory;
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
 import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints;
+import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditResult.TargetOutcome;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.share.Sharable;
@@ -24,12 +25,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.logging.Level;
 
 import static org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditResult.Status.*;
 
 @ApiStatus.Experimental
-public sealed abstract class BulkEditAction<K> permits GlobalProfileClearAction, PlayerScopeAction, PlayerProfileAction {
+public sealed abstract class BulkEditAction<K> permits GlobalProfileClearAction, GlobalProfileModifyAction,
+        PlayerScopeAction, PlayerProfileAction {
 
     protected final MultiverseInventories inventories;
     protected final ProfileDataSource profileDataSource;
@@ -49,26 +52,37 @@ public sealed abstract class BulkEditAction<K> permits GlobalProfileClearAction,
             var batch = CompletableFuture.<Void>completedFuture(null);
             for (K key : keys) {
                 batch = batch.thenCompose(ignored -> executeTarget(runner, key))
-                        .thenAccept(status -> result.addOutcome(key, status));
+                        .thenAccept(result::addOutcome);
             }
             return batch.thenApply(ignored -> result.finish());
         });
     }
 
-    private CompletableFuture<BulkEditResult.Status> executeTarget(BulkEditRunner runner, K key) {
+    private CompletableFuture<TargetOutcome> executeTarget(BulkEditRunner runner, K key) {
         if (runner.isClosed()) {
-            return CompletableFuture.completedFuture(NOT_STARTED);
+            return CompletableFuture.completedFuture(new TargetOutcome(key, NOT_STARTED));
         }
         var storage = runner.trackStorage(() -> performAction(key));
         return storage.handle((ignored, failure) -> {
             if (failure != null) {
-                return CompletableFuture.completedFuture(failed(key, STORAGE_FAILED, failure));
+                Throwable cause = failure;
+                while (cause instanceof CompletionException && cause.getCause() != null) {
+                    cause = cause.getCause();
+                }
+                if (cause instanceof GlobalProfileModifyAction.InvalidProperty invalid) {
+                    return CompletableFuture.completedFuture(new TargetOutcome(key, INVALID_PROPERTY, invalid.getMessage()));
+                }
+                if (cause instanceof BulkEditRunner.NotStarted) {
+                    return CompletableFuture.completedFuture(new TargetOutcome(key, NOT_STARTED));
+                }
+                return CompletableFuture.completedFuture(new TargetOutcome(key, failed(key, STORAGE_FAILED, failure)));
             }
             if (!canAffectLiveState()) {
-                return CompletableFuture.completedFuture(STORED);
+                return CompletableFuture.completedFuture(new TargetOutcome(key, STORED));
             }
             return runner.onServerAsync(() -> refresh(runner, key))
-                    .exceptionally(error -> failed(key, REFRESH_FAILED, error));
+                    .exceptionally(error -> failed(key, REFRESH_FAILED, error))
+                    .thenApply(status -> new TargetOutcome(key, status));
         }).thenCompose(future -> future);
     }
 

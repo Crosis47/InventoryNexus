@@ -99,7 +99,7 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
         return maintenance("open the active installation", queries -> {
             requireInstallation(queries, installation);
             if (schema.version(queries) == 1) {
-                backupSaved.accept(backup(queries, installation, backupDirectory, journal, "before-schema-2"));
+                backupSaved.accept(backup(queries, installation, backupDirectory, journal, "before-schema-2", null));
                 schema.upgradeVersionOne(queries, databaseName);
             }
             schema.verify(queries);
@@ -107,12 +107,12 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
         });
     }
 
-    CompletableFuture<Void> resetInstallation(UUID installation, Path backupDirectory, DatabaseJournal journal,
+    CompletableFuture<Void> resetInstallation(UUID installation, UUID request, Path backupDirectory, DatabaseJournal journal,
                                               Consumer<Path> backupSaved) {
         return maintenance("reset InventoryNexus tables", queries -> {
             requireInstallation(queries, installation);
             schema.verify(queries);
-            backupSaved.accept(backup(queries, installation, backupDirectory, journal, "before-seasonal-reset"));
+            backupSaved.accept(backup(queries, installation, backupDirectory, journal, "before-seasonal-reset", request));
             return transaction(queries, tx -> {
                 var presentHistory = existingHistoryTables(tx);
                 // Delete referencing rows before their binary payloads.
@@ -128,12 +128,12 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
     }
 
     private Path backup(MariaDbQueries queries, UUID installation, Path directory, DatabaseJournal journal,
-                        String reason) throws SQLException {
+                        String reason, UUID resetRequest) throws SQLException {
         return transaction(queries, tx -> {
             var tables = new ArrayList<>(schema.tables());
             tables.add(activationTable);
             tables.addAll(existingHistoryTables(tx));
-            return MariaDbBackup.write(tx, tables, directory, journal, installation, reason);
+            return MariaDbBackup.write(tx, tables, directory, journal, installation, reason, resetRequest);
         });
     }
 

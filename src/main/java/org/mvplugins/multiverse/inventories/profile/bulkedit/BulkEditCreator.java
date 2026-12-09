@@ -24,6 +24,10 @@ public final class BulkEditCreator {
         return new GlobalProfileClearAction(inventories, globalProfileKeys, clearPlayerProfiles);
     }
 
+    public BulkEditAction<?> globalProfileModify(GlobalProfileKey[] globalProfileKeys, String property, String value) {
+        return new GlobalProfileModifyAction(inventories, globalProfileKeys, property, value);
+    }
+
     @ApiStatus.AvailableSince("5.3")
     public BulkEditAction<?> playerProfileCloneWorldGroup(ContainerKey fromContainerKey, PlayerProfilesPayload toProfiles) {
         return new PlayerProfileCloneWorldGroupAction(inventories, toProfiles, fromContainerKey);

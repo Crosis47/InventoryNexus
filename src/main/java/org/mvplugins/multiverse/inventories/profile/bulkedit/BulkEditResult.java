@@ -15,13 +15,17 @@ public final class BulkEditResult {
     BulkEditResult() { }
 
     public enum Status {
-        STORED, REFRESHED, STORAGE_FAILED, REFRESH_FAILED, NOT_STARTED
+        STORED, REFRESHED, STORAGE_FAILED, REFRESH_FAILED, NOT_STARTED, INVALID_PROPERTY
     }
 
-    public record TargetOutcome(Object target, Status status) {}
+    public record TargetOutcome(Object target, Status status, String detail) {
+        public TargetOutcome(Object target, Status status) {
+            this(target, status, "");
+        }
+    }
 
-    void addOutcome(Object target, Status status) {
-        outcomes.add(new TargetOutcome(target, status));
+    void addOutcome(TargetOutcome outcome) {
+        outcomes.add(outcome);
     }
 
     BulkEditResult finish() {

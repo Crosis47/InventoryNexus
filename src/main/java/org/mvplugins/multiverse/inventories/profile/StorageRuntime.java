@@ -158,11 +158,14 @@ public final class StorageRuntime implements AutoCloseable {
             }
             UUID requested = readSeasonalId(resetRequest, installation);
             if (requested != null) {
-                database.resetInstallation(installation, backups, journal, backupSaved).join();
-                // Move to a new journal only after the SQL reset commits. The old journal remains with its backup.
-                generation = requested;
-                writeSeasonalId(generationFile, installation, generation);
-                journal = new DatabaseJournal(journalDirectory(directory, installation, generation));
+                if (!requested.equals(generation)) {
+                    database.resetInstallation(installation, requested, backups, journal, backupSaved).join();
+                    // Publish the generation only after SQL commits, leaving the previous journal intact.
+                    writeSeasonalId(generationFile, installation, requested);
+                    plugin.getLogger().info("Published InventoryNexus seasonal generation " + requested);
+                    generation = requested;
+                    journal = new DatabaseJournal(journalDirectory(directory, installation, generation));
+                }
                 Files.delete(resetRequest);
                 plugin.getLogger().info("InventoryNexus seasonal reset completed");
             }

@@ -14,6 +14,7 @@ import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditCreator;
 import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditResult;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
+import java.util.function.Consumer;
 import java.util.logging.Level;
 
 import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
@@ -44,13 +45,18 @@ public abstract class BulkEditCommand extends InventoriesCommand {
     }
 
     protected void runBulkEditAction(MVCommandIssuer issuer, BulkEditAction<?> bulkEditAction) {
+        runBulkEditAction(issuer, bulkEditAction, result -> outputResult(issuer, result));
+    }
+
+    protected void runBulkEditAction(MVCommandIssuer issuer, BulkEditAction<?> bulkEditAction,
+                                     Consumer<BulkEditResult> outputResult) {
         issuer.sendMessage(MVInvi18n.BULKEDIT_STARTING);
         var plugin = (MultiverseInventories) issuer.getManager().getPlugin();
         bulkEditAction.execute()
                 .whenComplete((result, failure) -> {
                     Runnable report = () -> {
                         if (failure == null) {
-                            outputResult(issuer, result);
+                            outputResult.accept(result);
                         } else {
                             plugin.getLogger().log(Level.WARNING, "Could not complete the bulk edit", failure);
                             issuer.sendError(MVInvi18n.BULKEDIT_FAILED);

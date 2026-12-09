@@ -28,10 +28,12 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes.CREATIVE
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes.SURVIVAL
 import org.mvplugins.multiverse.inventories.share.Sharables
 import java.sql.DriverManager
+import java.sql.Types
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
+import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.CompletionException
 import java.util.concurrent.CountDownLatch
@@ -40,10 +42,13 @@ import java.util.logging.Handler
 import java.util.logging.LogRecord
 import java.util.zip.ZipFile
 import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @EnabledIfEnvironmentVariable(named = "INVENTORYNEXUS_TEST_MARIADB_PORT", matches = "[0-9]+")
@@ -56,6 +61,108 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         "in_test_${UUID.randomUUID().toString().take(8)}_", false, 2, 0, 1200, 2, 12, Duration.ofSeconds(8))
     private val first = GlobalProfileKey.of(UUID.randomUUID(), "StorageTest")
     private val second = GlobalProfileKey.of(UUID.randomUUID(), "Destination")
+
+    @Test
+    fun `console metadata batches wait for publication beyond queue capacity and survive restart`() {
+        startMariaDb()
+        val data = serviceLocator.getService(ProfileDataSource::class.java)
+        val targets = seedMetadataProfiles(data, 8)
+        val table = "${settings.tablePrefix()}global_profiles"
+        val lock = "${settings.tablePrefix()}metadata"
+        sql().use { gate ->
+            gate.query("SELECT GET_LOCK('$lock', 0)") { assertEquals(1, it.getInt(1)) }
+            gate.execute("""
+                CREATE TRIGGER ${settings.tablePrefix()}metadata_gate BEFORE UPDATE ON $table
+                FOR EACH ROW BEGIN
+                    IF NEW.player_uuid = '${targets.first().playerUUID}' THEN
+                        DO GET_LOCK('$lock', 8);
+                        DO RELEASE_LOCK('$lock');
+                    END IF;
+                END
+            """.trimIndent())
+            confirmMetadata("last-world edited", targets)
+            assertEquals(listOf("edited") + List(7) { "original" },
+                targets.map { data.getExistingGlobalProfile(it).join().get().lastWorld })
+            assertEquals(setOf(listOf("8")), gate.rows("SELECT COUNT(*) FROM $table WHERE last_world = 'original'"))
+            assertFalse(consoleMessages().any { it.startsWith("Bulk edit action completed") })
+            gate.query("SELECT RELEASE_LOCK('$lock')") { assertEquals(1, it.getInt(1)) }
+        }
+        assertContains(awaitMetadataSummary(), "Successfully processed 8 targets.")
+        confirmMetadata("load-on-login yes", targets)
+        assertContains(awaitMetadataSummary(), "Successfully processed 8 targets.")
+        sql().use { db ->
+            assertEquals(setOf(listOf("8")),
+                db.rows("SELECT COUNT(*) FROM $table WHERE last_world = 'edited' AND load_on_login = TRUE"))
+        }
+
+        val files = stopAndCaptureData()
+        startMariaDb { folder -> restoreData(folder, files) }
+        val restarted = serviceLocator.getService(ProfileDataSource::class.java)
+        assertEquals(8, targets.count { target ->
+            val profile = restarted.getExistingGlobalProfile(target).join().get()
+            profile.lastWorld == "edited" && profile.shouldLoadOnLogin()
+        })
+    }
+
+    @Test
+    fun `console metadata result counts committed and rejected SQL writes separately`() {
+        startMariaDb()
+        val data = serviceLocator.getService(ProfileDataSource::class.java)
+        val targets = seedMetadataProfiles(data, 2)
+        val rejected = targets.last()
+        val table = "${settings.tablePrefix()}global_profiles"
+        sql().use { db ->
+            db.execute("""
+                CREATE TRIGGER ${settings.tablePrefix()}reject_metadata BEFORE UPDATE ON $table
+                FOR EACH ROW BEGIN
+                    IF NEW.player_uuid = '${rejected.playerUUID}' THEN
+                        SIGNAL SQLSTATE '23000' SET MESSAGE_TEXT = 'fixture rejected metadata';
+                    END IF;
+                END
+            """.trimIndent())
+        }
+        confirmMetadata("last-world edited", targets)
+        val output = awaitMetadataSummary()
+        assertContains(output, "Successfully processed 1 targets.")
+        assertTrue(output.any { it.startsWith("Storage failed for 1 targets.") }, output.toString())
+        assertTrue(output.any { it.startsWith("Failed to modify last-world for ${rejected.playerName}.") }, output.toString())
+        sql().use { db ->
+            assertEquals(setOf(listOf(targets.first().playerUUID.toString(), "edited"),
+                listOf(rejected.playerUUID.toString(), "original")),
+                db.rows("SELECT player_uuid, last_world FROM $table"))
+        }
+    }
+
+    private fun seedMetadataProfiles(data: ProfileDataSource, count: Int) = (1..count).map {
+        GlobalProfileKey.of(UUID.randomUUID(), "Meta$it").also { key ->
+            data.forBulkEdit().modifyGlobalProfile(key) { profile -> profile.setLastWorld("original").get() }.join()
+        }
+    }
+
+    private fun confirmMetadata(args: String, targets: List<GlobalProfileKey>) {
+        val console = server.consoleSender
+        assertTrue(server.dispatchCommand(console,
+            "inventorynexus bulkedit globalprofile modify $args ${targets.joinToString(",") { it.playerName }}"))
+        val prompt = Regex("Run /inventorynexus confirm (\\d+) within 30 seconds\\.")
+        val output = consoleMessages()
+        val code = assertNotNull(output.firstNotNullOfOrNull(prompt::matchEntire), output.toString()).groupValues[1]
+        assertTrue(server.dispatchCommand(console, "inventorynexus confirm $code"))
+    }
+
+    private fun awaitMetadataSummary(): List<String> {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        val output = mutableListOf<String>()
+        while (output.none { it.startsWith("Bulk edit action completed") }) {
+            assertTrue(System.nanoTime() < deadline, output.toString())
+            server.scheduler.performOneTick()
+            output.addAll(consoleMessages())
+            Thread.sleep(2)
+        }
+        return output
+    }
+
+    private fun consoleMessages() = generateSequence { server.consoleSender.nextComponentMessage() }
+        .map(PlainTextComponentSerializer.plainText()::serialize).toList()
 
     @Test
     fun `over-capacity bulk edits publish in order and preserve results across restart`() {
@@ -434,6 +541,163 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         assertTrue(returning.inventory.getItem(0)?.isEmpty ?: true)
         val generation = multiverseInventories.storageRuntime.resetGeneration().orElseThrow()
         assertFalse(serviceLocator.getService(PlayerInventoryCheckpoints::class.java).needsSeasonalReset(returning, generation))
+
+        multiverseInventories.storageRuntime.scheduleSeasonalReset()
+        val next = Files.readAllLines(folder.resolve("mariadb-seasonal-reset.pending"))[1]
+        val nextStartup = stopAndCaptureData()
+        startMariaDb(historyEnabled = true) { restoreData(it, nextStartup) }
+        val backups = multiverseInventories.dataFolder.toPath().resolve("mariadb-backups")
+        Files.list(backups).use { files ->
+            assertEquals(setOf("before-seasonal-reset-$installation-$generation.zip", "before-seasonal-reset-$installation-$next.zip"),
+                files.map { it.fileName.toString() }.toList().toSet())
+        }
+    }
+
+    @Test
+    fun `seasonal reset resumes after deletes commit before generation publication`() = assertResetRecovery(false)
+
+    @Test
+    fun `seasonal reset finalizes a published generation without deleting its data`() = assertResetRecovery(true)
+
+    private fun assertResetRecovery(interruptAfterPublication: Boolean) {
+        startMariaDb(historyEnabled = true)
+        val scope = ProfileScope.of(WORLD, "world", first)
+        val key = scope.forProfileType(SURVIVAL)
+        val data = serviceLocator.getService(ProfileDataSource::class.java).forBulkEdit()
+        data.updatePlayerProfile(PlayerProfile.newProfile(key).apply { set(Sharables.HEALTH, 13.0) }).join()
+        data.modifyGlobalProfile(first) { it.setLastWorld("previous-season") }.join()
+        multiverseInventories.storageRuntime.history().orElseThrow().record(HistoryStore.Capture(
+            first.playerUUID, first.playerName, "world", "SURVIVAL", "old", Instant.now(), HistoryTrigger.MANUAL,
+            1, 1, 1, byteArrayOf(0, 127, -1))).join()
+        val prefix = settings.tablePrefix()
+        val tables = listOf("schema_version", "activation", "profiles", "global_profiles", "player_names",
+            "history_version", "history_snapshots", "history_payloads")
+        val previousRows = sql().use { conn ->
+            conn.execute("CREATE TABLE ${prefix}unrelated (id INT PRIMARY KEY)")
+            conn.execute("INSERT INTO ${prefix}unrelated VALUES (7)")
+            tables.associateWith { conn.rows("SELECT * FROM $prefix$it") }
+        }
+        multiverseInventories.storageRuntime.scheduleSeasonalReset()
+        val requestFile = "mariadb-seasonal-reset.pending"
+        val generationFile = "mariadb-seasonal-generation.id"
+        val stopped = stopAndCaptureData()
+        val (installation, request) = stopped.getValue(requestFile).decodeToString().trim().lines()
+        val previous = UUID.randomUUID()
+        val oldMarker = "$installation\n$previous\n"
+        val journalRoot = Path.of("mariadb-journal", installation)
+        val oldJournal = journalRoot.resolve(previous.toString())
+        val oldEdit = DatabaseState.Edit.names(mapOf(second.playerUUID to second.playerName))
+        lateinit var pending: Path
+        startMariaDb(historyEnabled = true, expectSuccess = false) { folder ->
+            restoreData(folder, stopped)
+            val marker = folder.resolve(generationFile)
+            Files.writeString(marker, oldMarker)
+            pending = DatabaseJournal(folder.resolve(oldJournal)).append(oldEdit)
+            multiverseInventories.logger.addHandler(object : Handler() {
+                override fun publish(record: LogRecord) {
+                    if (!interruptAfterPublication && record.message.startsWith("Verified InventoryNexus MariaDB backup at ")) {
+                        Files.delete(marker)
+                        Files.createDirectory(marker)
+                        Files.createFile(marker.resolve("block-publication"))
+                    }
+                    if (interruptAfterPublication && record.message == "Published InventoryNexus seasonal generation $request") {
+                        error("fixture interrupted startup before pending request removal")
+                    }
+                }
+
+                override fun flush() {}
+                override fun close() {}
+            })
+        }
+        val interrupted = multiverseInventories.dataFolder.toPath()
+        val marker = interrupted.resolve(generationFile)
+        val requestBytes = stopped.getValue(requestFile)
+        assertContentEquals(requestBytes, Files.readAllBytes(interrupted.resolve(requestFile)))
+        if (interruptAfterPublication) {
+            assertContentEquals(requestBytes, Files.readAllBytes(marker))
+        } else {
+            Files.delete(marker.resolve("block-publication"))
+            Files.delete(marker)
+            Files.writeString(marker, oldMarker)
+        }
+        server.addSimpleWorld("world")
+        assertFalse(server.addPlayer("ResetBlocked").isOnline)
+        sql().use { conn ->
+            listOf("profiles", "global_profiles", "player_names", "history_snapshots", "history_payloads").forEach {
+                assertTrue(conn.rows("SELECT * FROM $prefix$it").isEmpty(), "SQL deletion had to commit before interruption")
+            }
+            conn.query("SELECT id FROM ${prefix}unrelated") { assertEquals(7, it.getInt(1)) }
+        }
+        val archive = onlyBackup(interrupted)
+        assertEquals("before-seasonal-reset-$installation-$request.zip", archive.fileName.toString())
+        val originalArchive = Files.readAllBytes(archive)
+        val oldPending = Files.readAllBytes(pending)
+        val pendingName = pending.fileName.toString()
+
+        // Seed accepted data under the published generation while its request still exists.
+        val freshScope = ProfileScope.of(WORLD, "world", second)
+        val freshKey = freshScope.forProfileType(SURVIVAL)
+        if (interruptAfterPublication) {
+            MariaDbProfileStorage.open(settings).join().use { health(it, freshScope, SURVIVAL, 16.0).join() }
+            DatabaseJournal(interrupted.resolve(journalRoot).resolve(request))
+                .append(DatabaseState.Edit.names(mapOf(first.playerUUID to first.playerName)))
+        }
+        repeat(2) {
+            val restart = stopAndCaptureData()
+            startMariaDb(historyEnabled = true) { restoreData(it, restart) }
+            val folder = multiverseInventories.dataFolder.toPath()
+            assertEquals(UUID.fromString(request), multiverseInventories.storageRuntime.resetGeneration().orElseThrow())
+            assertFalse(Files.exists(folder.resolve(requestFile)))
+            assertContentEquals(requestBytes, Files.readAllBytes(folder.resolve(generationFile)))
+            assertEquals(archive.fileName, onlyBackup(folder).fileName)
+            assertContentEquals(originalArchive, Files.readAllBytes(onlyBackup(folder)))
+            assertContentEquals(oldPending, Files.readAllBytes(folder.resolve(oldJournal).resolve(pendingName)))
+            sql().use { conn -> conn.query("SELECT id FROM ${prefix}unrelated") { assertEquals(7, it.getInt(1)) } }
+            MariaDbProfileStorage.open(settings).join().use { storage ->
+                assertTrue(storage.readProfile(key).join().isEmpty)
+                assertEquals(if (interruptAfterPublication) 16.0 else null,
+                    storage.readProfile(freshKey).join().orElse(null)?.get(Sharables.HEALTH))
+                assertEquals(if (interruptAfterPublication) mapOf(first.playerUUID to first.playerName) else emptyMap(),
+                    storage.readPlayerNames().join())
+            }
+        }
+
+        server.addSimpleWorld("world")
+        val returning = PlayerMock(server, first.playerName, first.playerUUID)
+        returning.inventory.setItem(0, ItemStack.of(Material.DIAMOND, 5))
+        server.addPlayer(returning)
+        assertTrue(returning.isOnline)
+        assertTrue(returning.inventory.getItem(0)?.isEmpty ?: true)
+
+        val folder = multiverseInventories.dataFolder.toPath()
+        ZipFile(onlyBackup(folder).toFile()).use { zip ->
+            assertEquals(installation, zip.getInputStream(zip.getEntry("mariadb-active.id")).reader().readText().trim())
+            assertEquals(oldMarker, zip.getInputStream(zip.getEntry(generationFile)).reader().readText())
+            val archivedPending = zip.getInputStream(zip.getEntry("journal/$pendingName")).readAllBytes()
+            assertContentEquals(oldPending, archivedPending)
+            val restoreFolder = Files.createTempDirectory(folder, "seasonal-restore-")
+            val restoredJournal = DatabaseJournal(restoreFolder.resolve(oldJournal))
+            val restoredPending = Files.write(restoredJournal.directory().resolve(pendingName), archivedPending)
+            assertEquals(oldEdit, DatabaseJournal.read(restoredPending))
+            val export = zip.getInputStream(zip.getEntry("database.sql")).reader().readText()
+            withRestoreTarget { restored ->
+                val restoredPrefix = restored.tablePrefix()
+                sql(restored).use { conn ->
+                    export.replace("`$prefix", "`$restoredPrefix").split(";\n")
+                        .filter { it.isNotBlank() }.forEach { conn.execute(it) }
+                    assertEquals(previousRows, tables.associateWith { conn.rows("SELECT * FROM $restoredPrefix$it") })
+                    conn.query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() " +
+                        "AND TABLE_NAME = '${restoredPrefix}unrelated'") { assertEquals(0, it.getInt(1)) }
+                }
+                val database = MariaDbProfileStorage.open(restored).join()
+                database.acquireWriterLease().join()
+                database.verifyInstallation(UUID.fromString(installation), null).join()
+                MariaDbLiveStorage(database, restoredJournal, 8, multiverseInventories.logger).use { live ->
+                    assertEquals(oldEdit.names(), live.readPlayerNames().join())
+                    assertTrue(restoredJournal.entries().isEmpty())
+                }
+            }
+        }
     }
 
     @Test
@@ -453,10 +717,22 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         val folder = multiverseInventories.dataFolder.toPath()
         val backups = folder.resolve("reset-backup")
         val journal = DatabaseJournal(folder.resolve("reset-journal"))
+        val request = UUID.randomUUID()
+        Files.createDirectories(backups)
+        val archive = backups.resolve("before-seasonal-reset-$installation-$request.zip")
+        Files.writeString(archive, "damaged archive")
         MariaDbProfileStorage.openForStartup(settings).join().use { storage ->
             storage.acquireWriterLease().join()
+            val backupFailure = assertFailsWith<CompletionException> {
+                storage.resetInstallation(installation, request, backups, journal) {}.join()
+            }
+            assertTrue(backupFailure.cause!!.message!!.contains("Could not create or verify"))
+            assertEquals(11.0, storedHealth(storage, scope, SURVIVAL))
+            assertEquals("current-season", storage.readGlobalProfile(first).join().orElseThrow().lastWorld)
+            assertEquals("damaged archive", Files.readString(archive))
+            Files.delete(archive)
             assertFailsWith<CompletionException> {
-                storage.resetInstallation(installation, backups, journal) {}.join()
+                storage.resetInstallation(installation, request, backups, journal) {}.join()
             }
             assertEquals(11.0, storedHealth(storage, scope, SURVIVAL))
             assertEquals("current-season", storage.readGlobalProfile(first).join().orElseThrow().lastWorld)
@@ -656,6 +932,7 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         historyEnabled: Boolean = false,
         legacySetup: Boolean = false,
         connection: MariaDbStorageSettings = settings,
+        expectSuccess: Boolean = true,
         prepare: (Path) -> Unit = {},
     ) {
         val config = YamlConfiguration.loadConfiguration(multiverseInventories.dataFolder.resolve(InventoriesConfig.CONFIG_FILENAME))
@@ -684,8 +961,12 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         val driver = Path.of(Class.forName("org.mariadb.jdbc.Driver").protectionDomain.codeSource.location.toURI())
         if (!Files.exists(library.resolve(driver.fileName))) Files.copy(driver, library.resolve(driver.fileName))
         server.pluginManager.enablePlugin(multiverseInventories)
-        assertTrue(multiverseInventories.storageRuntime?.usesMariaDb() == true, "MariaDB startup failed")
-        serviceLocator = multiverseInventories.serviceLocator
+        if (expectSuccess) {
+            assertTrue(multiverseInventories.storageRuntime?.usesMariaDb() == true, "MariaDB startup failed")
+            serviceLocator = multiverseInventories.serviceLocator
+        } else {
+            assertNull(multiverseInventories.storageRuntime, "MariaDB startup should have failed")
+        }
     }
 
     private fun stopAndCaptureData(): Map<String, ByteArray> {
@@ -758,8 +1039,23 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         assertTrue(journal.entries().isEmpty())
     }
 
-    private fun sql() = FixtureConnection(DriverManager.getConnection(
-        "jdbc:mariadb://127.0.0.1:${settings.port()}/${settings.database()}?sslMode=disable", settings.username(), settings.password()))
+    private fun withRestoreTarget(restore: (MariaDbStorageSettings) -> Unit) {
+        // Hosted CI grants access to one database, where a fresh prefix isolates the restored tables.
+        val separateSchema = settings.username() == "root"
+        val database = if (separateSchema) "${settings.tablePrefix()}restore" else settings.database()
+        val prefix = if (separateSchema) settings.tablePrefix() else "${settings.tablePrefix()}restore_"
+        val restored = MariaDbStorageSettings(settings.host(), settings.port(), database, settings.username(), settings.password(),
+            prefix, false, 2, 0, 1200, 2, 12, Duration.ofSeconds(8))
+        if (separateSchema) sql().use { it.execute("CREATE DATABASE $database") }
+        try {
+            restore(restored)
+        } finally {
+            if (separateSchema) sql().use { it.execute("DROP DATABASE $database") }
+        }
+    }
+
+    private fun sql(connection: MariaDbStorageSettings = settings) = FixtureConnection(DriverManager.getConnection(
+        "jdbc:mariadb://127.0.0.1:${connection.port()}/${connection.database()}?sslMode=disable", connection.username(), connection.password()))
 
     private class FixtureConnection(val connection: java.sql.Connection) : AutoCloseable {
         fun execute(sql: String) {
@@ -771,6 +1067,21 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
                 statement.executeQuery(sql).use {
                     assertTrue(it.next())
                     read(it)
+                }
+            }
+        }
+
+        fun rows(sql: String): Set<List<String?>> = connection.createStatement().use { statement ->
+            statement.executeQuery(sql).use { rows ->
+                val columns = (1..rows.metaData.columnCount).associateWith { rows.metaData.getColumnType(it) }
+                val hex = HexFormat.of()
+                buildSet {
+                    while (rows.next()) add(columns.map { (index, type) ->
+                        when (type) {
+                            Types.BINARY, Types.VARBINARY, Types.LONGVARBINARY, Types.BLOB -> rows.getBytes(index)?.let(hex::formatHex)
+                            else -> rows.getString(index)
+                        }
+                    })
                 }
             }
         }
