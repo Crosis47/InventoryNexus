@@ -45,6 +45,33 @@ import kotlin.test.assertTrue
 class QueuedCommandTest : AbstractCommandTest() {
 
     @Test
+    fun `migration reports provider availability and imports only after confirmation`() {
+        player.isOp = true
+        assertTrue(server.dispatchCommand(player, "inventorynexus migrate MultiInv"))
+        assertTrue(messages().any { it.contains("No enabled InventoryNexus importers") })
+
+        var imports = 0
+        val importer = object : AbstractDataImporter() {
+            override fun getPluginName() = "FixtureImporter"
+            override fun getPluginClass() = multiverseInventories.javaClass
+            override fun importData() = importData(false)
+            override fun doDataImport() { imports++ }
+        }
+        serviceLocator.getService(DataImportManager::class.java).register(importer, false)
+        assertTrue(server.dispatchCommand(player, "inventorynexus migrate FixtureImporter"))
+        assertTrue(messages().any { it.contains("FixtureImporter is disabled") })
+
+        assertTrue(importer.enable(multiverseInventories))
+        assertTrue(server.dispatchCommand(player, "inventorynexus migrate MultiInv"))
+        assertTrue(messages().any { it.contains("No InventoryNexus importer is registered for MultiInv") })
+        val code = queueCommand("migrate FixtureImporter")
+        assertEquals(0, imports)
+        confirm(code)
+        assertEquals(1, imports)
+        assertTrue(messages().any { it.contains("Successfully imported data from FixtureImporter") })
+    }
+
+    @Test
     fun `confirmed delete refreshes only the owner that is active when the refresh runs`() {
         player.isOp = true
         val checkpoints = serviceLocator.getService(PlayerInventoryCheckpoints::class.java)

@@ -28,6 +28,7 @@ public final class PlayerNamesMapper {
     private final ProfileStorage storage;
     private final Map<String, GlobalProfileKey> byName = new HashMap<>();
     private final Map<UUID, GlobalProfileKey> byId = new HashMap<>();
+    private final Map<UUID, String> pendingNames = new HashMap<>();
     private CompletableFuture<Void> pendingSave = CompletableFuture.completedFuture(null);
     private boolean loaded;
     private boolean dirty;
@@ -49,6 +50,7 @@ public final class PlayerNamesMapper {
             byName.clear();
             byId.clear();
             saved.forEach(this::recordName);
+            pendingNames.clear();
             dirty = false;
             pendingSave = CompletableFuture.completedFuture(null);
             loaded = true;
@@ -74,14 +76,25 @@ public final class PlayerNamesMapper {
         if (!loaded) {
             return CompletableFuture.failedFuture(new IllegalStateException("Player names mapper has not been loaded yet."));
         }
+        if (storage instanceof MariaDbLiveStorage mariaDb && !pendingNames.isEmpty()) {
+            var changes = Map.copyOf(pendingNames);
+            java.util.function.Supplier<CompletableFuture<Void>> accept = () -> {
+                var accepted = mariaDb.changePlayerNames(changes);
+                // Publication failures after acceptance belong to the journal.
+                if (!accepted.isCompletedExceptionally()) {
+                    pendingNames.clear();
+                }
+                return accepted;
+            };
+            pendingSave = bulkEdit ? mariaDb.publish(accept) : accept.get();
+            return pendingSave;
+        }
         // A failed index write is retried on the next metadata update.
         if (dirty) {
             Map<UUID, String> snapshot = new HashMap<>();
             byId.forEach((id, key) -> snapshot.put(id, key.getPlayerName()));
             dirty = false;
-            var saved = bulkEdit && storage instanceof MariaDbLiveStorage mariaDb
-                    ? mariaDb.publish(() -> storage.writePlayerNames(Map.copyOf(snapshot)))
-                    : storage.writePlayerNames(Map.copyOf(snapshot));
+            var saved = storage.writePlayerNames(Map.copyOf(snapshot));
             pendingSave = saved.whenComplete((ignored, failure) -> {
                 if (failure != null) {
                     synchronized (this) {
@@ -132,7 +145,11 @@ public final class PlayerNamesMapper {
             byName.remove(normalize(previous.getPlayerName()), previous);
         }
         byName.put(normalize(name), key);
-        dirty = true;
+        if (storage instanceof MariaDbLiveStorage) {
+            pendingNames.put(uuid, name);
+        } else {
+            dirty = true;
+        }
     }
 
     synchronized void observeName(UUID uuid, String name) {

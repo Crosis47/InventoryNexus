@@ -33,9 +33,6 @@ final class InventoriesConfigNodes {
             .comment("Profile backend. Change storage settings with the server stopped.")
             .comment("See docs/migration.md before selecting mariadb.")
             .defaultValue("json").hidden().build());
-    final ConfigNode<String> storageSetup = node(ConfigNode.builder("storage.mariadb.setup", String.class)
-            .comment("Use open, initialize for a fresh server, or import-json on a staging copy.")
-            .defaultValue("open").hidden().build());
     final ConfigNode<String> storageHost = node(ConfigNode.builder("storage.mariadb.host", String.class)
             .defaultValue("localhost").hidden().build());
     final ConfigNode<Integer> storagePort = node(ConfigNode.builder("storage.mariadb.port", Integer.class)

@@ -1,8 +1,9 @@
 package org.mvplugins.multiverse.inventories.profile;
 
 import java.sql.SQLException;
+import java.util.List;
 
-/** Schema initialization is explicit. Ordinary opens verify the version and never create tables. */
+/** Creates an empty schema and upgrades a verified installation. */
 final class MariaDbSchema {
 
     static final int VERSION = 2;
@@ -52,15 +53,54 @@ final class MariaDbSchema {
             queries.execute("INSERT INTO " + versions + " (singleton, version) VALUES (1, 0)");
         }
         if (version(queries) == 0) {
-            createV1(queries);
-            queries.execute("UPDATE " + versions + " SET version = 1 WHERE singleton = 1 AND version = 0");
-        }
-        if (version(queries) == 1) {
-            queries.execute("ALTER TABLE " + globals + " ADD COLUMN IF NOT EXISTS inventory_reloads LONGTEXT NOT NULL DEFAULT ''");
+            createTables(queries);
+            // A previous process may have stopped after creating the old table at version 0.
+            if (!hasReloadColumn(queries)) {
+                addReloadColumn(queries);
+            }
             verifyTables(queries);
-            queries.execute("UPDATE " + versions + " SET version = ? WHERE singleton = 1 AND version = 1", VERSION);
+            queries.execute("UPDATE " + versions + " SET version = ? WHERE singleton = 1 AND version = 0", VERSION);
         }
         verify(queries);
+    }
+
+    void upgradeVersionOne(MariaDbQueries queries, String database) throws SQLException {
+        // Check the version-row write privilege before the independently committed DDL.
+        try {
+            queries.execute("UPDATE " + versions + " SET version = version WHERE singleton = 1 AND 1 = 0");
+        } catch (SQLException error) {
+            throw permissionHint(error, "UPDATE", database, versions);
+        }
+        if (!hasReloadColumn(queries)) {
+            try {
+                addReloadColumn(queries);
+            } catch (SQLException error) {
+                throw permissionHint(error, "ALTER", database, globals);
+            }
+        }
+        verifyTables(queries);
+        queries.execute("UPDATE " + versions + " SET version = ? WHERE singleton = 1 AND version = 1", VERSION);
+        verify(queries);
+    }
+
+    private void addReloadColumn(MariaDbQueries queries) throws SQLException {
+        queries.execute("ALTER TABLE " + globals + " ADD COLUMN IF NOT EXISTS inventory_reloads LONGTEXT NOT NULL DEFAULT ''");
+    }
+
+    private boolean hasReloadColumn(MariaDbQueries queries) throws SQLException {
+        return !queries.read("""
+                SELECT COLUMN_NAME FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'inventory_reloads'
+                """, row -> row.getString(1), globals).isEmpty();
+    }
+
+    private static SQLException permissionHint(SQLException error, String privilege, String database, String table) {
+        if (error.getErrorCode() == 1142 || error.getErrorCode() == 1143 || error.getErrorCode() == 1044) {
+            throw new IllegalStateException("Ask your hosting provider to grant " + privilege + " on "
+                    + MariaDbBackup.quote(database) + "." + MariaDbBackup.quote(table)
+                    + " to the MariaDB account configured for InventoryNexus, then restart the server.");
+        }
+        return error;
     }
 
     void verify(MariaDbQueries queries) throws SQLException {
@@ -68,13 +108,13 @@ final class MariaDbSchema {
         if (version != VERSION) {
             throw new IllegalStateException(version <= 0
                     ? "The InventoryNexus MariaDB schema has not been initialized"
-                    : version == 1 ? "Stop InventoryNexus, back up MariaDB, then start once with storage.mariadb.setup: initialize"
+                    : version == 1 ? "InventoryNexus schema 1 requires its matching installation marker for automatic upgrade"
                     : "Unsupported InventoryNexus MariaDB schema version " + version);
         }
         verifyTables(queries);
     }
 
-    private int version(MariaDbQueries queries) throws SQLException {
+    int version(MariaDbQueries queries) throws SQLException {
         try {
             return queries.read("SELECT version FROM " + versions + " WHERE singleton = 1",
                     result -> result.getInt(1)).stream().findFirst().orElse(-1);
@@ -84,6 +124,10 @@ final class MariaDbSchema {
             }
             throw error;
         }
+    }
+
+    List<String> tables() {
+        return List.of(versions, profiles, globals, names);
     }
 
     private void verifyTables(MariaDbQueries queries) throws SQLException {
@@ -102,7 +146,7 @@ final class MariaDbSchema {
                 result -> Boolean.TRUE);
     }
 
-    private void createV1(MariaDbQueries queries) throws SQLException {
+    private void createTables(MariaDbQueries queries) throws SQLException {
         queries.execute("""
                 CREATE TABLE IF NOT EXISTS %s (
                     player_uuid CHAR(36) CHARACTER SET ascii NOT NULL,
@@ -119,7 +163,8 @@ final class MariaDbSchema {
                     player_uuid CHAR(36) CHARACTER SET ascii NOT NULL PRIMARY KEY,
                     last_known_name VARCHAR(128) NOT NULL,
                     last_world VARCHAR(255) NOT NULL,
-                    load_on_login BOOLEAN NOT NULL
+                    load_on_login BOOLEAN NOT NULL,
+                    inventory_reloads LONGTEXT NOT NULL DEFAULT ''
                 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_nopad_bin
                 """.formatted(globals));
         queries.execute("""

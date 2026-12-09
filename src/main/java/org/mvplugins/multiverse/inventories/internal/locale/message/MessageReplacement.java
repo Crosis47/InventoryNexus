@@ -100,7 +100,6 @@ public final class MessageReplacement {
      * Predefined replacement keys for common replacements.
      */
     public enum Replace {
-        // BEGIN CHECKSTYLE-SUPPRESSION: JavadocVariable
         COUNT(replace("{count}")),
         DESTINATION(replace("{destination}")),
         ERROR(replace("{error}")),
@@ -112,7 +111,6 @@ public final class MessageReplacement {
         VALUE(replace("{value}")),
         WORLD(replace("{world}")),
         ;
-        // END CHECKSTYLE-SUPPRESSION: JavadocVariable
 
         private final Key replaceKey;
 

@@ -15,7 +15,6 @@ import java.util.Locale;
  */
 @ApiStatus.Internal
 public enum MVCorei18n implements MessageKeyProvider {
-    // BEGIN CHECKSTYLE-SUPPRESSION: Javadoc
 
     // configuration
     CONFIG_SAVE_FAILED,
@@ -327,8 +326,6 @@ public enum MVCorei18n implements MessageKeyProvider {
     WORLDCREATOR_INVALIDCHUNKGENERATOR,
     WORLDCREATOR_BUKKITCREATIONFAILED,
 
-    // queue command result
-
     // content display messages
     CONTENTDISPLAY_NOCONTENT,
     CONTENTDISPLAY_FILTER,
@@ -356,7 +353,6 @@ public enum MVCorei18n implements MessageKeyProvider {
     GENERIC_YOU,
     ;
 
-    // END CHECKSTYLE-SUPPRESSION: Javadoc
 
     private final MessageKey key = MessageKey.of("mv-core." + this.name().replace('_', '.')
             .toLowerCase(Locale.ENGLISH));

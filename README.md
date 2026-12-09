@@ -66,6 +66,8 @@ History commands require `inventorynexus.history`, which defaults to operators. 
 
 JSON is the default for profile storage. The [MariaDB staging setup](docs/migration.md#testing-mariadb-storage) covers configuration, importing an existing copy, and checking the active backend.
 
+Legacy plugin migration through `/inventorynexus migrate <source>` requires a compatible provider registered with InventoryNexus. The JAR includes the registry and command, and tab completion lists enabled providers. See [legacy importer availability](docs/migration.md#importing-from-legacy-inventory-plugins).
+
 The [architecture and dependency audit](docs/architecture.md) describe the existing profile and storage design. The [roadmap](docs/roadmap.md) tracks incremental development and verification.
 
 The [original BSD 3-Clause license](LICENSE.md) applies to the inherited Multiverse-Inventories code. The [Multiverse-Core notice](licenses/Multiverse-Core-BSD-3-Clause.md) covers the retained infrastructure sources. Both notices ship in the plugin JAR.

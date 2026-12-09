@@ -8,8 +8,10 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileScope;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.sql.Connection;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -31,6 +33,8 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
     private final MariaDbSchema schema;
     private final int queryTimeoutSeconds;
     private final String activationTable;
+    private final String databaseName;
+    private final List<String> historyTables;
     private Connection writerLease;
     private long leaseConnectionId;
 
@@ -40,17 +44,26 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
         queue = new OrderedDatabaseExecutor(settings.poolSize(), settings.queueCapacity(), settings.drainTimeout());
         queryTimeoutSeconds = settings.queryTimeoutSeconds();
         activationTable = settings.tablePrefix() + "activation";
+        databaseName = settings.database();
+        String prefix = settings.tablePrefix();
+        historyTables = List.of(prefix + "history_version", prefix + "history_payloads", prefix + "history_snapshots");
     }
 
     static CompletableFuture<MariaDbProfileStorage> initialize(MariaDbStorageSettings settings) {
-        return connect(settings, true);
+        return connect(settings, SchemaMode.INITIALIZE);
     }
 
     static CompletableFuture<MariaDbProfileStorage> open(MariaDbStorageSettings settings) {
-        return connect(settings, false);
+        return connect(settings, SchemaMode.VERIFY);
     }
 
-    private static CompletableFuture<MariaDbProfileStorage> connect(MariaDbStorageSettings settings, boolean initialize) {
+    static CompletableFuture<MariaDbProfileStorage> openForStartup(MariaDbStorageSettings settings) {
+        return connect(settings, SchemaMode.DEFER);
+    }
+
+    private enum SchemaMode { INITIALIZE, VERIFY, DEFER }
+
+    private static CompletableFuture<MariaDbProfileStorage> connect(MariaDbStorageSettings settings, SchemaMode mode) {
         final MariaDbProfileStorage storage;
         try {
             storage = new MariaDbProfileStorage(settings);
@@ -61,10 +74,10 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
             if (!"MariaDB".equalsIgnoreCase(queries.connection().getMetaData().getDatabaseProductName())) {
                 throw new IllegalStateException("This InventoryNexus provider requires a MariaDB server");
             }
-            if (initialize) {
-                storage.schema.initialize(queries);
-            } else {
-                storage.schema.verify(queries);
+            switch (mode) {
+                case INITIALIZE -> storage.schema.initialize(queries);
+                case VERIFY -> storage.schema.verify(queries);
+                case DEFER -> { }
             }
             return storage;
         }).whenCompleteAsync((result, failure) -> {
@@ -72,6 +85,112 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
                 storage.close();
             }
         });
+    }
+
+    CompletableFuture<Void> initializeForStartup() {
+        return maintenance("initialize profile tables", queries -> {
+            schema.initialize(queries);
+            return null;
+        });
+    }
+
+    CompletableFuture<Void> openInstallation(UUID installation, Path backupDirectory, DatabaseJournal journal,
+                                             Consumer<Path> backupSaved) {
+        return maintenance("open the active installation", queries -> {
+            requireInstallation(queries, installation);
+            if (schema.version(queries) == 1) {
+                backupSaved.accept(backup(queries, installation, backupDirectory, journal, "before-schema-2"));
+                schema.upgradeVersionOne(queries, databaseName);
+            }
+            schema.verify(queries);
+            return null;
+        });
+    }
+
+    CompletableFuture<Void> resetInstallation(UUID installation, Path backupDirectory, DatabaseJournal journal,
+                                              Consumer<Path> backupSaved) {
+        return maintenance("reset InventoryNexus tables", queries -> {
+            requireInstallation(queries, installation);
+            schema.verify(queries);
+            backupSaved.accept(backup(queries, installation, backupDirectory, journal, "before-seasonal-reset"));
+            return transaction(queries, tx -> {
+                var presentHistory = existingHistoryTables(tx);
+                // Delete referencing rows before their binary payloads.
+                for (String table : List.of(historyTables.getLast(), historyTables.get(1),
+                        schema.profiles, schema.globals, schema.names)) {
+                    if (!historyTables.contains(table) || presentHistory.contains(table)) {
+                        tx.execute("DELETE FROM " + MariaDbBackup.quote(table));
+                    }
+                }
+                return null;
+            });
+        });
+    }
+
+    private Path backup(MariaDbQueries queries, UUID installation, Path directory, DatabaseJournal journal,
+                        String reason) throws SQLException {
+        return transaction(queries, tx -> {
+            var tables = new ArrayList<>(schema.tables());
+            tables.add(activationTable);
+            tables.addAll(existingHistoryTables(tx));
+            return MariaDbBackup.write(tx, tables, directory, journal, installation, reason);
+        });
+    }
+
+    private List<String> existingHistoryTables(MariaDbQueries queries) throws SQLException {
+        var present = queries.read("""
+                SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (?, ?, ?)
+                """, row -> {
+            if (!"InnoDB".equalsIgnoreCase(row.getString(2))) {
+                throw new IllegalStateException("InventoryNexus startup maintenance requires InnoDB history tables");
+            }
+            return row.getString(1);
+        }, historyTables.toArray());
+        return historyTables.stream().filter(present::contains).toList();
+    }
+
+    private <T> CompletableFuture<T> maintenance(String operation, Work<T> work) {
+        return queue.submit(List.of(), () -> {
+            if (writerLease == null) {
+                throw new IllegalStateException("InventoryNexus startup maintenance requires the database writer lease");
+            }
+            try {
+                var queries = new MariaDbQueries(writerLease, queryTimeoutSeconds);
+                verifyWriterLease(queries);
+                return work.run(queries);
+            } catch (SQLException error) {
+                throw new SqlOperationFailure(operation, error);
+            }
+        });
+    }
+
+    private static <T> T transaction(MariaDbQueries queries, Work<T> work) throws SQLException {
+        var connection = queries.connection();
+        int isolation = connection.getTransactionIsolation();
+        connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+        connection.setAutoCommit(false);
+        boolean finished = false;
+        try {
+            T value = work.run(queries);
+            connection.commit();
+            finished = true;
+            return value;
+        } catch (SQLException | RuntimeException failure) {
+            try {
+                connection.rollback();
+                finished = true;
+            } catch (SQLException rollbackError) {
+                failure.addSuppressed(rollbackError);
+            }
+            throw failure;
+        } finally {
+            // The startup failure closes the pool if rollback leaves the transaction open.
+            if (finished) {
+                connection.setAutoCommit(true);
+                connection.setTransactionIsolation(isolation);
+            }
+        }
     }
 
     @Override
@@ -252,6 +371,10 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
 
     private void saveNames(MariaDbQueries queries, Map<UUID, String> snapshot) throws SQLException {
         queries.execute("DELETE FROM " + schema.names);
+        insertNames(queries, snapshot);
+    }
+
+    private void insertNames(MariaDbQueries queries, Map<UUID, String> snapshot) throws SQLException {
         if (!snapshot.isEmpty()) {
             var rows = snapshot.entrySet().stream().map(entry -> new Object[]{entry.getKey().toString(),
                     entry.getValue(), entry.getValue().toLowerCase(Locale.ROOT)}).toList();
@@ -345,6 +468,12 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
                 row -> UUID.fromString(row.getString(1))).stream().findFirst();
     }
 
+    private void requireInstallation(MariaDbQueries queries, UUID installation) throws SQLException {
+        if (readInstallation(queries).filter(installation::equals).isEmpty()) {
+            throw new IllegalStateException("This database is not initialized for this InventoryNexus folder");
+        }
+    }
+
     CompletableFuture<Void> apply(DatabaseState.Edit edit) {
         return submit("commit pending profile changes", List.of(), true, queries -> {
             verifyWriterLease(queries);
@@ -384,6 +513,28 @@ final class MariaDbProfileStorage implements ProfileStorage, AutoCloseable {
         }
         if (edit.names() != null) {
             saveNames(queries, edit.names());
+        }
+        if (edit.nameChanges() != null) {
+            applyNameChanges(queries, edit.nameChanges());
+        }
+    }
+
+    private void applyNameChanges(MariaDbQueries queries, Map<UUID, String> changes) throws SQLException {
+        if (changes.size() == 1) {
+            var row = changes.entrySet().iterator().next();
+            String uuid = row.getKey().toString();
+            String name = row.getValue();
+            if (queries.execute("UPDATE " + schema.names + " SET player_name = ?, normalized_name = ? WHERE player_uuid = ?",
+                    name, name.toLowerCase(Locale.ROOT), uuid) == 0
+                    && queries.read("SELECT player_uuid FROM " + schema.names + " WHERE player_uuid = ?",
+                            result -> result.getString(1), uuid).isEmpty()) {
+                insertNames(queries, changes);
+            }
+        } else if (!changes.isEmpty()) {
+            // Release the touched aliases together so a rename can hand an old alias to another UUID.
+            queries.batch("DELETE FROM " + schema.names + " WHERE player_uuid = ?",
+                    changes.keySet().stream().map(uuid -> new Object[]{uuid.toString()}).toList());
+            insertNames(queries, changes);
         }
     }
 

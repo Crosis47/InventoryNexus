@@ -36,6 +36,7 @@ public final class PlayerInventoryCheckpoints {
     private final NamespacedKey worldKey;
     private final NamespacedKey modeKey;
     private final NamespacedKey routesKey;
+    private final NamespacedKey seasonalGenerationKey;
     private final ProfileOwnership ownership;
     private final Map<UUID, Checkpoint> online = new HashMap<>();
     private final Map<UUID, CompletableFuture<Void>> quitWrites = new ConcurrentHashMap<>();
@@ -52,10 +53,19 @@ public final class PlayerInventoryCheckpoints {
         worldKey = new NamespacedKey(plugin, "inventory-world");
         modeKey = new NamespacedKey(plugin, "inventory-game-mode");
         routesKey = new NamespacedKey(plugin, "inventory-owner-routes");
+        seasonalGenerationKey = new NamespacedKey(plugin, "inventory-seasonal-generation");
     }
 
     public void start() {
         plugin.getServer().getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+    }
+
+    public boolean needsSeasonalReset(Player player, UUID generation) {
+        return !generation.toString().equals(player.getPersistentDataContainer().get(seasonalGenerationKey, PersistentDataType.STRING));
+    }
+
+    public void markSeasonalResetApplied(Player player, UUID generation) {
+        player.getPersistentDataContainer().set(seasonalGenerationKey, PersistentDataType.STRING, generation.toString());
     }
 
     /** Reads the profile identity persisted alongside the inventory loaded by Minecraft. */

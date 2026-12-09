@@ -35,7 +35,8 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
     private final AtomicInteger pending = new AtomicInteger();
     private final Map<DatabaseState.Key, String> profiles;
     private final Map<UUID, GlobalProfile.Snapshot> globals;
-    private Map<UUID, String> names;
+    private final Map<UUID, String> names = new HashMap<>();
+    private final Map<String, UUID> normalizedNames = new HashMap<>();
     private CompletableFuture<Void> writes = CompletableFuture.completedFuture(null);
     private volatile Throwable flushFailure;
     private volatile boolean closed;
@@ -53,7 +54,7 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
         var state = database.readState().join();
         profiles = new HashMap<>(state.profiles());
         globals = new HashMap<>(state.globals());
-        names = state.names();
+        state.names().forEach(this::indexName);
     }
 
     void checkHealthy() {
@@ -284,7 +285,7 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
 
     @Override
     public synchronized CompletableFuture<Map<UUID, String>> readPlayerNames() {
-        return CompletableFuture.completedFuture(names);
+        return CompletableFuture.completedFuture(Map.copyOf(names));
     }
 
     @Override
@@ -296,10 +297,47 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
             if (!this.names.equals(names)) {
                 var edit = DatabaseState.Edit.names(names);
                 commit(edit);
-                this.names = edit.names();
+                this.names.clear();
+                normalizedNames.clear();
+                edit.names().forEach(this::indexName);
             }
             return null;
         });
+    }
+
+    synchronized CompletableFuture<Void> changePlayerNames(Map<UUID, String> requested) {
+        return complete(() -> {
+            var changed = new HashMap<UUID, String>();
+            var claimed = new java.util.HashSet<String>();
+            for (var entry : requested.entrySet()) {
+                var uuid = entry.getKey();
+                var name = entry.getValue();
+                var normalized = name.toLowerCase(Locale.ROOT);
+                var existing = normalizedNames.get(normalized);
+                if (!claimed.add(normalized) || (existing != null && !requested.containsKey(existing))) {
+                    throw new IllegalArgumentException("Duplicate player names in the MariaDB name index");
+                }
+                if (!name.equals(names.get(uuid))) {
+                    changed.put(uuid, name);
+                }
+            }
+            if (!changed.isEmpty()) {
+                commit(DatabaseState.Edit.nameChanges(changed));
+                for (var uuid : changed.keySet()) {
+                    var previous = names.get(uuid);
+                    if (previous != null) {
+                        normalizedNames.remove(previous.toLowerCase(Locale.ROOT), uuid);
+                    }
+                }
+                changed.forEach(this::indexName);
+            }
+            return null;
+        });
+    }
+
+    private void indexName(UUID uuid, String name) {
+        names.put(uuid, name);
+        normalizedNames.put(name.toLowerCase(Locale.ROOT), uuid);
     }
 
     private void commit(DatabaseState.Edit edit) {

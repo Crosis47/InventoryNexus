@@ -22,7 +22,7 @@ final class PlayerDataImportCommand extends InventoriesCommand {
     @Syntax("<world>")
     @CommandPermission("inventorynexus.importplayerdata")
     @CommandCompletion("@worldwithplayerdata")
-    @Description("Import player data from the world's playerdata folder.")
+    @Description("Show availability information for vanilla player-data import.")
     void onCommand(MVCommandIssuer issuer, World world) {
         issuer.sendError(MVInvi18n.PLAYERDATAIMPORT_IMPORTERNOTINSTALLED);
         issuer.sendInfo(MVInvi18n.PLAYERDATAIMPORT_DOWNLOADLINK, replace("{url}").with(IMPORTER_DOWNLOAD_URL));

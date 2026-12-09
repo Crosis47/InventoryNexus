@@ -47,3 +47,5 @@ debug.txt
 # Gradle
 .gradle
 
+# Kotlin diagnostics
+/.kotlin/errors/

@@ -23,6 +23,7 @@ import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 final class DatabaseJournal {
 
     private static final int VERSION = 2;
+    private static final int NAME_CHANGES_VERSION = 3;
     private static final int MAX_FIELD_BYTES = 64 * 1024 * 1024;
     private final Path directory;
     private long next;
@@ -37,6 +38,10 @@ final class DatabaseJournal {
         try (var files = Files.list(directory)) {
             return files.filter(file -> file.getFileName().toString().matches("[0-9]{20}\\.pending")).sorted().toList();
         }
+    }
+
+    Path directory() {
+        return directory;
     }
 
     Path append(DatabaseState.Edit edit) throws IOException {
@@ -65,7 +70,7 @@ final class DatabaseJournal {
     }
 
     private static void write(DataOutputStream out, DatabaseState.Edit edit) throws IOException {
-        out.writeInt(VERSION);
+        out.writeInt(edit.nameChanges() == null ? VERSION : NAME_CHANGES_VERSION);
         out.writeInt(edit.profiles().size());
         for (var row : edit.profiles()) {
             var key = row.key();
@@ -87,10 +92,11 @@ final class DatabaseJournal {
                 text(out, snapshot.inventoryReloads());
             }
         }
-        out.writeBoolean(edit.names() != null);
-        if (edit.names() != null) {
-            out.writeInt(edit.names().size());
-            for (var row : edit.names().entrySet()) {
+        var names = edit.nameChanges() == null ? edit.names() : edit.nameChanges();
+        out.writeBoolean(names != null);
+        if (names != null) {
+            out.writeInt(names.size());
+            for (var row : names.entrySet()) {
                 text(out, row.getKey().toString());
                 text(out, row.getValue());
             }
@@ -100,7 +106,7 @@ final class DatabaseJournal {
     static DatabaseState.Edit read(Path entry) throws IOException {
         try (var in = new DataInputStream(Files.newInputStream(entry))) {
             int version = in.readInt();
-            if (version != 1 && version != VERSION) {
+            if (version != 1 && version != VERSION && version != NAME_CHANGES_VERSION) {
                 throw new IOException("Unsupported MariaDB journal version: " + entry.getFileName());
             }
             var profiles = new ArrayList<DatabaseState.ProfileEdit>();
@@ -125,7 +131,12 @@ final class DatabaseJournal {
             if (in.read() != -1) {
                 throw new IOException("Unexpected trailing MariaDB journal data: " + entry.getFileName());
             }
-            return new DatabaseState.Edit(profiles, globals, names);
+            if (version == NAME_CHANGES_VERSION && names == null) {
+                throw new IOException("Missing name changes in MariaDB journal entry: " + entry.getFileName());
+            }
+            return version == NAME_CHANGES_VERSION
+                    ? new DatabaseState.Edit(profiles, globals, null, Map.copyOf(names))
+                    : new DatabaseState.Edit(profiles, globals, names);
         }
     }
 

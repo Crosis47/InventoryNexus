@@ -12,6 +12,7 @@ import java.io.UncheckedIOException;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.Locale;
@@ -24,17 +25,24 @@ public final class StorageRuntime implements AutoCloseable {
 
     private static final String ACTIVE_MARKER = "mariadb-active.id";
     private static final String JSON_JOURNAL = "json-journal";
+    private static final String RESET_REQUEST = "mariadb-seasonal-reset.pending";
+    private static final String RESET_GENERATION = "mariadb-seasonal-generation.id";
 
     private final FlatFileProfileStorage json;
     private final MariaDbLiveStorage mariaDb;
     private final URLClassLoader driver;
     private final HistoryStore history;
+    private final Path directory;
+    private final UUID resetGeneration;
 
-    private StorageRuntime(FlatFileProfileStorage json, MariaDbLiveStorage mariaDb, URLClassLoader driver, HistoryStore history) {
+    private StorageRuntime(FlatFileProfileStorage json, MariaDbLiveStorage mariaDb, URLClassLoader driver,
+                           HistoryStore history, Path directory, UUID resetGeneration) {
         this.json = json;
         this.mariaDb = mariaDb;
         this.driver = driver;
         this.history = history;
+        this.directory = directory;
+        this.resetGeneration = resetGeneration;
     }
 
     public static boolean requiresProfileProtection(MultiverseInventories plugin, FileConfiguration config) {
@@ -42,7 +50,7 @@ public final class StorageRuntime implements AutoCloseable {
             return true;
         }
         Path directory = plugin.getDataFolder().toPath();
-        return List.of(ACTIVE_MARKER, "mariadb-setup.id", "mariadb-journal", JSON_JOURNAL, InventoriesConfig.CONFIG_FILENAME,
+        return List.of(ACTIVE_MARKER, "mariadb-setup.id", "mariadb-journal", RESET_REQUEST, RESET_GENERATION, JSON_JOURNAL, InventoriesConfig.CONFIG_FILENAME,
                         "groups.yml", "playernames.json", "worlds", "groups", "players").stream()
                 .anyMatch(name -> !Files.notExists(directory.resolve(name)));
     }
@@ -62,16 +70,20 @@ public final class StorageRuntime implements AutoCloseable {
             if (historySettings.enabled()) {
                 throw new IllegalStateException("Inventory history requires the MariaDB storage backend");
             }
-            if (Files.exists(directory.resolve(ACTIVE_MARKER))) {
+            if (!Files.notExists(directory.resolve(ACTIVE_MARKER))
+                    || !Files.notExists(directory.resolve(RESET_REQUEST))
+                    || !Files.notExists(directory.resolve(RESET_GENERATION))) {
                 throw new IllegalStateException("This folder has switched to MariaDB. Restore a coordinated backup before returning to JSON.");
             }
             CompletableFuture.runAsync(() -> flat.openJournal(directory.resolve(JSON_JOURNAL), plugin.getLogger())).join();
             locator.bindInstance(ProfileStorage.class, flat);
-            return new StorageRuntime(flat, null, null, null);
+            return new StorageRuntime(flat, null, null, null, directory, null);
         }
         var settings = settings(config);
-        String setup = configuredSetup(config);
-        var runtime = CompletableFuture.supplyAsync(() -> openMariaDb(plugin, flat, directory, settings, setup, historySettings)).join();
+        if (!Files.notExists(directory.resolve(RESET_REQUEST)) && !plugin.getServer().getOnlinePlayers().isEmpty()) {
+            throw new IllegalStateException("A seasonal database reset requires a full restart with all players disconnected.");
+        }
+        var runtime = CompletableFuture.supplyAsync(() -> openMariaDb(plugin, flat, directory, settings, historySettings)).join();
         try {
             locator.bindInstance(ProfileStorage.class, runtime.mariaDb);
             return runtime;
@@ -87,7 +99,6 @@ public final class StorageRuntime implements AutoCloseable {
         if (history.enabled() && !backend.equals("mariadb")) {
             throw new IllegalArgumentException("config.yml history.enabled requires storage.type: mariadb");
         }
-        configuredSetup(config);
         if (backend.equals("mariadb")) {
             settings(config);
         }
@@ -101,16 +112,8 @@ public final class StorageRuntime implements AutoCloseable {
         return backend;
     }
 
-    private static String configuredSetup(FileConfiguration config) {
-        String setup = config.getString("storage.mariadb.setup", "open").trim().toLowerCase(Locale.ROOT);
-        if (!setup.equals("open") && !setup.equals("initialize") && !setup.equals("import-json")) {
-            throw new IllegalArgumentException("config.yml storage.mariadb.setup must be open, initialize, or import-json");
-        }
-        return setup;
-    }
-
     private static StorageRuntime openMariaDb(MultiverseInventories plugin, FlatFileProfileStorage flat, Path directory,
-                                              MariaDbStorageSettings settings, String setup, HistorySettings historySettings) {
+                                              MariaDbStorageSettings settings, HistorySettings historySettings) {
         URLClassLoader driver = null;
         MariaDbProfileStorage database = null;
         MariaDbLiveStorage live = null;
@@ -120,34 +123,53 @@ public final class StorageRuntime implements AutoCloseable {
         try {
             Path active = directory.resolve(ACTIVE_MARKER);
             Path pending = directory.resolve("mariadb-setup.id");
-            boolean activated = Files.isRegularFile(active);
-            boolean initialize = !activated && !setup.equals("open");
-            if (!activated && !initialize) {
-                throw new IllegalStateException("MariaDB requires an explicit setup. Use initialize for a fresh server or import-json for existing data.");
+            boolean activated = !Files.notExists(active);
+            Path resetRequest = directory.resolve(RESET_REQUEST);
+            Path generationFile = directory.resolve(RESET_GENERATION);
+            if (!activated && (!Files.notExists(resetRequest) || !Files.notExists(generationFile))) {
+                throw new IllegalStateException("The MariaDB installation marker is required to recover a seasonal reset");
+            }
+            if (!activated && Files.notExists(pending) && !Files.notExists(directory.resolve("mariadb-journal"))) {
+                throw new IllegalStateException("An InventoryNexus MariaDB journal exists without its installation marker");
             }
             DatabaseState source = null;
-            if (initialize) {
+            if (!activated) {
                 Path jsonJournal = directory.resolve(JSON_JOURNAL);
                 if (!Files.notExists(jsonJournal)) {
                     flat.openJournal(jsonJournal, plugin.getLogger());
                 }
                 source = flat.exportForMariaDb();
-                if (setup.equals("initialize") && (!source.profiles().isEmpty() || !source.globals().isEmpty() || !source.names().isEmpty())) {
-                    throw new IllegalStateException("Existing JSON data requires storage.mariadb.setup: import-json");
-                }
             }
             UUID installation = activated ? readId(active) : loadOrCreateId(pending);
             driver = MariaDbDriver.load(directory.resolve("lib"));
             thread.setContextClassLoader(driver);
-            database = (initialize || (activated && setup.equals("initialize"))
-                    ? MariaDbProfileStorage.initialize(settings) : MariaDbProfileStorage.open(settings)).join();
+            database = MariaDbProfileStorage.openForStartup(settings).join();
             database.acquireWriterLease().join();
-            database.verifyInstallation(installation, source).join();
+            UUID generation = readSeasonalId(generationFile, installation);
+            var journal = new DatabaseJournal(journalDirectory(directory, installation, generation));
+            var backups = directory.resolve("mariadb-backups");
+            java.util.function.Consumer<Path> backupSaved = path ->
+                    plugin.getLogger().info("Verified InventoryNexus MariaDB backup at " + path);
+            if (activated) {
+                database.openInstallation(installation, backups, journal, backupSaved).join();
+            } else {
+                database.initializeForStartup().join();
+                database.verifyInstallation(installation, source).join();
+            }
+            UUID requested = readSeasonalId(resetRequest, installation);
+            if (requested != null) {
+                database.resetInstallation(installation, backups, journal, backupSaved).join();
+                // Move to a new journal only after the SQL reset commits. The old journal remains with its backup.
+                generation = requested;
+                writeSeasonalId(generationFile, installation, generation);
+                journal = new DatabaseJournal(journalDirectory(directory, installation, generation));
+                Files.delete(resetRequest);
+                plugin.getLogger().info("InventoryNexus seasonal reset completed");
+            }
             if (historySettings.enabled()) {
                 history = new MariaDbInventoryHistory(database, settings.tablePrefix());
                 history.initialize().join();
             }
-            var journal = new DatabaseJournal(directory.resolve("mariadb-journal").resolve(installation.toString()));
             live = new MariaDbLiveStorage(database, journal, settings.queueCapacity(), plugin.getLogger());
             if (!activated) {
                 Files.move(pending, active, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
@@ -156,7 +178,7 @@ public final class StorageRuntime implements AutoCloseable {
                 plugin.getLogger().info("Verified MariaDB cutover with " + source.profiles().size() + " profile records, "
                         + source.globals().size() + " global records, and " + source.names().size() + " indexed names.");
             }
-            return new StorageRuntime(null, live, driver, history);
+            return new StorageRuntime(null, live, driver, history, directory, generation);
         } catch (IOException | RuntimeException | LinkageError error) {
             try {
                 if (history != null) {
@@ -199,6 +221,47 @@ public final class StorageRuntime implements AutoCloseable {
 
     private static UUID readId(Path path) throws IOException {
         return UUID.fromString(Files.readString(path).trim());
+    }
+
+    private static Path journalDirectory(Path directory, UUID installation, UUID generation) {
+        var root = directory.resolve("mariadb-journal").resolve(installation.toString());
+        return generation == null ? root : root.resolve(generation.toString());
+    }
+
+    private static UUID readSeasonalId(Path path, UUID installation) throws IOException {
+        if (Files.notExists(path)) {
+            return null;
+        }
+        var values = Files.readAllLines(path);
+        if (values.size() != 2 || !installation.toString().equals(values.getFirst())) {
+            throw new IOException("The seasonal reset marker does not match the MariaDB installation");
+        }
+        return UUID.fromString(values.get(1));
+    }
+
+    private static void writeSeasonalId(Path path, UUID installation, UUID generation) throws IOException {
+        var temp = Files.createTempFile(path.getParent(), "seasonal-", ".tmp");
+        try {
+            Files.writeString(temp, installation + "\n" + generation + "\n", StandardOpenOption.SYNC);
+            Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    public void scheduleSeasonalReset() throws IOException {
+        if (!usesMariaDb()) {
+            throw new IllegalStateException("Seasonal database reset requires active MariaDB storage.");
+        }
+        var request = directory.resolve(RESET_REQUEST);
+        if (!Files.notExists(request)) {
+            throw new IllegalStateException("A seasonal database reset is already scheduled for the next restart.");
+        }
+        writeSeasonalId(request, readId(directory.resolve(ACTIVE_MARKER)), UUID.randomUUID());
+    }
+
+    public Optional<UUID> resetGeneration() {
+        return Optional.ofNullable(resetGeneration);
     }
 
     private static MariaDbStorageSettings settings(FileConfiguration config) {
@@ -250,7 +313,10 @@ public final class StorageRuntime implements AutoCloseable {
     }
 
     public String status() {
-        return mariaDb == null ? "JSON | pending writes " + json.pendingPublications() : mariaDb.status();
+        if (mariaDb == null) {
+            return "JSON | pending writes " + json.pendingPublications();
+        }
+        return mariaDb.status() + (Files.isRegularFile(directory.resolve(RESET_REQUEST)) ? " | seasonal reset scheduled" : "");
     }
 
     @Override

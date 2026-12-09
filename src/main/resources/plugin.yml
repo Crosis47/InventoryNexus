@@ -40,8 +40,12 @@ permissions:
       inventorynexus.removedisabledshares: true
       inventorynexus.removeshares: true
       inventorynexus.removeworlds: true
+      inventorynexus.storage.reset: true
       inventorynexus.view: true
       inventorynexus.view.modify: true
   inventorynexus.history:
     description: View and create inventory history snapshots.
+    default: op
+  inventorynexus.storage.reset:
+    description: Schedule a seasonal reset of InventoryNexus MariaDB data.
     default: op

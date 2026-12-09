@@ -26,6 +26,7 @@ For LuckPerms groups named `default` and `admin`, use the commands below. Substi
 | `inventorynexus.info` | `/inventorynexus info <world-or-group>` | Inspect a world's or group's membership and shares. |
 | `inventorynexus.list` | `/inventorynexus list` | List configured world groups. |
 | `inventorynexus.config` | `/inventorynexus config <name> [value]`, `/inventorynexus storage` | Read or change properties exposed by the config command. Check the active storage backend and pending writes. |
+| `inventorynexus.storage.reset` | `/inventorynexus storage reset` | Confirm a backed-up reset of InventoryNexus MariaDB data at the next full restart. |
 | `inventorynexus.reload` | `/inventorynexus reload` | Reload InventoryNexus configuration and group definitions. |
 | `inventorynexus.debug` | `/inventorynexus integrations` | See the status of the optional integrations. |
 | `inventorynexus.cache.stats` | `/inventorynexus cache stats` | Inspect profile cache statistics. |
@@ -62,8 +63,8 @@ Each command checks its permission before queuing an action. The sender who queu
 
 | Permission | Commands | What the grant allows |
 | --- | --- | --- |
-| `inventorynexus.migrate` | `/inventorynexus migrate <plugin>` | Run a registered importer for MultiInv, WorldInventories, or PerWorldInventory. The command shows importer setup information when an importer is unavailable. |
-| `inventorynexus.importplayerdata` | `/inventorynexus playerdata import <world>` | Access the vanilla player-data import entry point. The bundled command shows how to obtain the separate importer. |
+| `inventorynexus.migrate` | `/inventorynexus migrate <source>` | Run an enabled, registered InventoryNexus importer after confirmation. The JAR ships without an importer. Tab completion lists enabled sources. |
+| `inventorynexus.importplayerdata` | `/inventorynexus playerdata import <world>` | Show availability and upstream Multiverse-Inventories information for vanilla player-data import. See the [migration guide](migration.md#importing-from-legacy-inventory-plugins). |
 | `inventorynexus.bulkedit` | `/inventorynexus bulkedit …` | Run any of the inventory and profile maintenance commands below. This grant includes operations that can clear or overwrite stored inventories. |
 
 | Subcommand after `/inventorynexus bulkedit` | What it does |

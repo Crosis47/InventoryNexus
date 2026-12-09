@@ -1,14 +1,18 @@
 package org.mvplugins.multiverse.inventories.profile
 
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.inventory.ItemStack
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.mockbukkit.mockbukkit.MockBukkit
+import org.mockbukkit.mockbukkit.entity.PlayerMock
 import org.mvplugins.multiverse.inventories.MultiverseInventories
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
+import org.mvplugins.multiverse.inventories.history.HistoryStore
+import org.mvplugins.multiverse.inventories.history.HistoryTrigger
 import org.mvplugins.multiverse.inventories.mock.MVServerMock
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile
 import org.mvplugins.multiverse.inventories.profile.bulkedit.BulkEditCreator
@@ -27,16 +31,19 @@ import java.sql.DriverManager
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CompletionException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.logging.Handler
 import java.util.logging.LogRecord
+import java.util.zip.ZipFile
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @EnabledIfEnvironmentVariable(named = "INVENTORYNEXUS_TEST_MARIADB_PORT", matches = "[0-9]+")
@@ -52,29 +59,7 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
 
     @Test
     fun `over-capacity bulk edits publish in order and preserve results across restart`() {
-        val config = YamlConfiguration.loadConfiguration(multiverseInventories.dataFolder.resolve(InventoriesConfig.CONFIG_FILENAME))
-        MockBukkit.unmock()
-        server = MockBukkit.mock(MVServerMock())
-        multiverseInventories = server.pluginManager.loadPlugin(MultiverseInventories::class.java) as MultiverseInventories
-        val root = "storage.mariadb"
-        config.set("storage.type", "mariadb")
-        config.set("$root.setup", "initialize")
-        config.set("$root.host", "127.0.0.1")
-        config.set("$root.port", settings.port())
-        config.set("$root.database", settings.database())
-        config.set("$root.username", settings.username())
-        config.set("$root.password", settings.password())
-        config.set("$root.table-prefix", settings.tablePrefix())
-        config.set("$root.verify-tls", false)
-        config.set("$root.pool-size", 2)
-        config.set("$root.queue-capacity", 2)
-        config.save(multiverseInventories.dataFolder.resolve(InventoriesConfig.CONFIG_FILENAME))
-        val library = multiverseInventories.dataFolder.toPath().resolve("lib")
-        Files.createDirectories(library)
-        val driver = Path.of(Class.forName("org.mariadb.jdbc.Driver").protectionDomain.codeSource.location.toURI())
-        Files.copy(driver, library.resolve(driver.fileName))
-        server.pluginManager.enablePlugin(multiverseInventories)
-        assertTrue(multiverseInventories.storageRuntime.usesMariaDb())
+        startMariaDb()
         val locator = multiverseInventories.serviceLocator
         val data = locator.getService(ProfileDataSource::class.java)
         val creator = locator.getService(BulkEditCreator::class.java)
@@ -266,20 +251,218 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
     }
 
     @Test
-    fun `version one upgrades explicitly and keeps existing global metadata`() {
+    fun `normal startup backs up and upgrades a version one installation`() {
+        val installation = UUID.randomUUID()
         MariaDbProfileStorage.initialize(settings).join().use { storage ->
+            storage.verifyInstallation(installation, DatabaseState(emptyMap(), emptyMap(), emptyMap())).join()
             storage.modifyGlobalProfile(first) { it.setLastWorld("original") }.join()
+            health(storage, ProfileScope.of(WORLD, "original", first), SURVIVAL, 12.0).join()
         }
         sql().use {
             it.execute("ALTER TABLE ${settings.tablePrefix()}global_profiles DROP COLUMN inventory_reloads")
             it.execute("UPDATE ${settings.tablePrefix()}schema_version SET version = 1")
         }
         assertFailsWith<CompletionException> { MariaDbProfileStorage.open(settings).join() }
-        MariaDbProfileStorage.initialize(settings).join().use { storage ->
+
+        val journalName = "00000000000000000001.pending"
+        startMariaDb(legacySetup = true) { folder ->
+            Files.writeString(folder.resolve("mariadb-active.id"), installation.toString())
+            val oldJournal = DatabaseJournal(folder.resolve("mariadb-journal").resolve(installation.toString()))
+            assertEquals(journalName, oldJournal.append(DatabaseState.Edit.names(mapOf(first.playerUUID to first.playerName))).fileName.toString())
+        }
+        assertFalse(serviceLocator.getService(InventoriesConfig::class.java).config.contains("storage.mariadb.setup"))
+        val folder = multiverseInventories.dataFolder.toPath()
+        val backup = onlyBackup(folder)
+        val prefix = settings.tablePrefix()
+        ZipFile(backup.toFile()).use { zip ->
+            assertNotNull(zip.getEntry("journal/$journalName"))
+            val restoreSql = zip.getInputStream(zip.getEntry("database.sql")).bufferedReader().use { it.readText() }
+            assertFalse(restoreSql.contains("inventory_reloads"))
+            val restored = prefix + "restore_"
+            sql().use { conn ->
+                restoreSql.replace("`$prefix", "`$restored").split(";\n").filter { it.isNotBlank() }.forEach { conn.execute(it) }
+                conn.query("SELECT last_world FROM ${restored}global_profiles") { assertEquals("original", it.getString(1)) }
+                conn.query("SELECT version FROM ${restored}schema_version") { assertEquals(1, it.getInt(1)) }
+            }
+        }
+        assertFalse(Files.exists(folder.resolve("mariadb-journal").resolve(installation.toString()).resolve(journalName)))
+        MariaDbProfileStorage.open(settings).join().use { storage ->
             val global = storage.readGlobalProfile(first).join().orElseThrow()
             assertEquals("original", global.lastWorld)
             assertTrue(global.inventoryReloads().isEmpty())
+            assertEquals(mapOf(first.playerUUID to first.playerName), storage.readPlayerNames().join())
+            assertEquals(12.0, storedHealth(storage, ProfileScope.of(WORLD, "original", first), SURVIVAL))
         }
+    }
+
+    @Test
+    fun `first MariaDB startup imports JSON and a second startup selects the existing database`() {
+        val key = ProfileScope.of(WORLD, "old-json", first).forProfileType(SURVIVAL)
+        serviceLocator.getService(ProfileDataSource::class.java).updatePlayerProfile(
+            PlayerProfile.newProfile(key).apply { set(Sharables.HEALTH, 14.0) }).join()
+        val json = stopAndCaptureData()
+        startMariaDb { restoreData(it, json) }
+        assertEquals(14.0, serviceLocator.getService(ProfileDataSource::class.java).getPlayerProfile(key).join().get(Sharables.HEALTH))
+        serviceLocator.getService(ProfileDataSource::class.java).forBulkEdit().updatePlayerProfile(
+            PlayerProfile.newProfile(key).apply { set(Sharables.HEALTH, 17.0) }).join()
+        val active = stopAndCaptureData()
+        startMariaDb { restoreData(it, active) }
+        assertEquals(17.0, serviceLocator.getService(ProfileDataSource::class.java).getPlayerProfile(key).join().get(Sharables.HEALTH))
+    }
+
+    @Test
+    fun `schema upgrade checks identity and stops before changing data when backup or ALTER is unavailable`() {
+        val installation = UUID.randomUUID()
+        val prefix = settings.tablePrefix()
+        MariaDbProfileStorage.initialize(settings).join().use { storage ->
+            storage.verifyInstallation(installation, DatabaseState(emptyMap(), emptyMap(), emptyMap())).join()
+        }
+        sql().use {
+            it.execute("ALTER TABLE ${prefix}global_profiles DROP COLUMN inventory_reloads")
+            it.execute("UPDATE ${prefix}schema_version SET version = 1")
+        }
+        val folder = multiverseInventories.dataFolder.toPath()
+        val backups = folder.resolve("permission-test")
+        val journal = DatabaseJournal(folder.resolve("permission-journal"))
+        val badBackupPath = Files.createTempFile(folder, "not-a-directory", ".tmp")
+        MariaDbProfileStorage.openForStartup(settings).join().use { storage ->
+            storage.acquireWriterLease().join()
+            assertFailsWith<CompletionException> {
+                storage.openInstallation(UUID.randomUUID(), backups, journal) {}.join()
+            }
+            assertFalse(Files.exists(backups))
+            assertFailsWith<CompletionException> {
+                storage.openInstallation(installation, badBackupPath, journal) {}.join()
+            }
+        }
+        sql().use { it.query("SELECT version FROM ${prefix}schema_version") { assertEquals(1, it.getInt(1)) } }
+
+        // The hosted CI account can exercise the checks above without global user-management grants.
+        if (settings.username() == "root") {
+            val account = "inx_${UUID.randomUUID().toString().take(12).replace("-", "")}"
+            val password = UUID.randomUUID().toString()
+            val login = "'$account'@'127.0.0.1'"
+            val database = MariaDbBackup.quote(settings.database())
+            val globals = "$database.${MariaDbBackup.quote(prefix + "global_profiles")}"
+            sql().use { it.execute("CREATE USER $login IDENTIFIED BY '$password'") }
+            try {
+                sql().use { it.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON $database.* TO $login") }
+                val limited = MariaDbStorageSettings(settings.host(), settings.port(), settings.database(),
+                    account, password, prefix, false, 2, 0, 1200, 2, 12, Duration.ofSeconds(8))
+                MariaDbProfileStorage.openForStartup(limited).join().use { storage ->
+                    storage.acquireWriterLease().join()
+                    val failure = assertFailsWith<CompletionException> {
+                        storage.openInstallation(installation, backups, journal) {}.join()
+                    }
+                    assertTrue(failure.cause!!.message!!.contains("grant ALTER on $globals"))
+                }
+                sql().use { conn ->
+                    conn.query("SELECT version FROM ${prefix}schema_version") { assertEquals(1, it.getInt(1)) }
+                    conn.query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() " +
+                        "AND TABLE_NAME = '${prefix}global_profiles' AND COLUMN_NAME = 'inventory_reloads'") { assertEquals(0, it.getInt(1)) }
+                    conn.execute("GRANT ALTER ON $globals TO $login")
+                }
+                MariaDbProfileStorage.openForStartup(limited).join().use { storage ->
+                    storage.acquireWriterLease().join()
+                    storage.openInstallation(installation, backups, journal) {}.join()
+                }
+                sql().use { it.query("SELECT version FROM ${prefix}schema_version") { assertEquals(2, it.getInt(1)) } }
+            } finally {
+                sql().use { it.execute("DROP USER $login") }
+            }
+        }
+    }
+
+    @Test
+    fun `confirmed seasonal reset backs up and clears only its own records before the next login`() {
+        startMariaDb(historyEnabled = true)
+        val data = serviceLocator.getService(ProfileDataSource::class.java).forBulkEdit()
+        val scope = ProfileScope.of(WORLD, "world", first)
+        data.updatePlayerProfile(PlayerProfile.newProfile(scope.forProfileType(SURVIVAL)).apply { set(Sharables.HEALTH, 13.0) }).join()
+        data.modifyGlobalProfile(first) { it.setLastWorld("old-season") }.join()
+        multiverseInventories.storageRuntime.history().orElseThrow().record(HistoryStore.Capture(
+            first.playerUUID, first.playerName, "world", "SURVIVAL", "old", Instant.now(), HistoryTrigger.MANUAL,
+            1, 1, 1, byteArrayOf(0, 127, -1))).join()
+        val prefix = settings.tablePrefix()
+        sql().use { it.execute("CREATE TABLE ${prefix}unrelated (id INT PRIMARY KEY)") }
+        sql().use { it.execute("INSERT INTO ${prefix}unrelated VALUES (7)") }
+
+        val admin = server.addPlayer("SeasonAdmin").apply { isOp = false }
+        val permission = assertNotNull(admin.addAttachment(multiverseInventories))
+        permission.setPermission("inventorynexus.storage.reset", true)
+        val resetFile = multiverseInventories.dataFolder.toPath().resolve("mariadb-seasonal-reset.pending")
+        val deniedOtp = queueReset(admin)
+        assertFalse(Files.exists(resetFile))
+        permission.setPermission("inventorynexus.storage.reset", false)
+        assertTrue(server.dispatchCommand(admin, "inventorynexus confirm $deniedOtp"))
+        assertFalse(Files.exists(resetFile))
+        permission.setPermission("inventorynexus.storage.reset", true)
+        val allowedOtp = queueReset(admin)
+        assertTrue(server.dispatchCommand(admin, "inventorynexus confirm $allowedOtp"))
+        assertTrue(Files.isRegularFile(resetFile))
+        assertEquals(13.0, data.getPlayerProfile(scope.forProfileType(SURVIVAL)).join().get(Sharables.HEALTH))
+        val installation = Files.readString(multiverseInventories.dataFolder.toPath().resolve("mariadb-active.id")).trim()
+        val stopped = stopAndCaptureData()
+        startMariaDb(historyEnabled = true) { folder ->
+            restoreData(folder, stopped)
+            val oldJournal = DatabaseJournal(folder.resolve("mariadb-journal").resolve(installation))
+            oldJournal.append(DatabaseState.Edit.names(mapOf(first.playerUUID to first.playerName)))
+        }
+        val folder = multiverseInventories.dataFolder.toPath()
+        assertFalse(Files.exists(folder.resolve("mariadb-seasonal-reset.pending")))
+        ZipFile(onlyBackup(folder).toFile()).use { zip ->
+            assertNotNull(zip.getEntry("journal/00000000000000000001.pending"))
+            val backup = zip.getInputStream(zip.getEntry("database.sql")).bufferedReader().use { it.readText() }
+            assertTrue(backup.contains("X'007fff'"))
+            assertFalse(backup.contains("${prefix}unrelated"))
+        }
+        MariaDbProfileStorage.open(settings).join().use { storage ->
+            assertTrue(storage.readProfile(scope.forProfileType(SURVIVAL)).join().isEmpty)
+            assertTrue(storage.readGlobalProfile(first).join().isEmpty)
+            assertTrue(storage.readPlayerNames().join().isEmpty())
+        }
+        sql().use { conn ->
+            conn.query("SELECT COUNT(*) FROM ${prefix}history_snapshots") { assertEquals(0, it.getInt(1)) }
+            conn.query("SELECT COUNT(*) FROM ${prefix}history_payloads") { assertEquals(0, it.getInt(1)) }
+            conn.query("SELECT id FROM ${prefix}unrelated") { assertEquals(7, it.getInt(1)) }
+        }
+        server.addSimpleWorld("world")
+        val returning = PlayerMock(server, first.playerName, first.playerUUID)
+        returning.inventory.setItem(0, ItemStack.of(Material.DIAMOND, 5))
+        server.addPlayer(returning)
+        assertTrue(returning.isOnline)
+        assertTrue(returning.inventory.getItem(0)?.isEmpty ?: true)
+        val generation = multiverseInventories.storageRuntime.resetGeneration().orElseThrow()
+        assertFalse(serviceLocator.getService(PlayerInventoryCheckpoints::class.java).needsSeasonalReset(returning, generation))
+    }
+
+    @Test
+    fun `seasonal reset rolls back earlier table deletes if a later delete fails`() {
+        val installation = UUID.randomUUID()
+        val scope = ProfileScope.of(WORLD, "current-season", first)
+        MariaDbProfileStorage.initialize(settings).join().use { storage ->
+            storage.verifyInstallation(installation, DatabaseState(emptyMap(), emptyMap(), emptyMap())).join()
+            health(storage, scope, SURVIVAL, 11.0).join()
+            storage.modifyGlobalProfile(first) { it.setLastWorld("current-season") }.join()
+        }
+        val prefix = settings.tablePrefix()
+        sql().use { it.execute("""
+            CREATE TRIGGER ${prefix}blocked_reset BEFORE DELETE ON ${prefix}global_profiles
+            FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture failed reset'
+        """.trimIndent()) }
+        val folder = multiverseInventories.dataFolder.toPath()
+        val backups = folder.resolve("reset-backup")
+        val journal = DatabaseJournal(folder.resolve("reset-journal"))
+        MariaDbProfileStorage.openForStartup(settings).join().use { storage ->
+            storage.acquireWriterLease().join()
+            assertFailsWith<CompletionException> {
+                storage.resetInstallation(installation, backups, journal) {}.join()
+            }
+            assertEquals(11.0, storedHealth(storage, scope, SURVIVAL))
+            assertEquals("current-season", storage.readGlobalProfile(first).join().orElseThrow().lastWorld)
+        }
+        val backup = Files.list(backups).use { it.toList().single() }
+        ZipFile(backup.toFile()).use { assertNotNull(it.getEntry("mariadb-active.id")) }
     }
 
     @Test
@@ -468,6 +651,112 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
 
     private fun storedHealth(storage: MariaDbProfileStorage, scope: ProfileScope, type: ProfileType) =
         storage.readProfile(scope.forProfileType(type)).join().orElseThrow().get(Sharables.HEALTH)
+
+    private fun startMariaDb(
+        historyEnabled: Boolean = false,
+        legacySetup: Boolean = false,
+        connection: MariaDbStorageSettings = settings,
+        prepare: (Path) -> Unit = {},
+    ) {
+        val config = YamlConfiguration.loadConfiguration(multiverseInventories.dataFolder.resolve(InventoriesConfig.CONFIG_FILENAME))
+        MockBukkit.unmock()
+        server = MockBukkit.mock(MVServerMock())
+        multiverseInventories = server.pluginManager.loadPlugin(MultiverseInventories::class.java) as MultiverseInventories
+        val folder = multiverseInventories.dataFolder.toPath()
+        Files.createDirectories(folder)
+        prepare(folder)
+        val root = "storage.mariadb"
+        config.set("storage.type", "mariadb")
+        config.set("$root.setup", if (legacySetup) "open" else null)
+        config.set("$root.host", "127.0.0.1")
+        config.set("$root.port", connection.port())
+        config.set("$root.database", connection.database())
+        config.set("$root.username", connection.username())
+        config.set("$root.password", connection.password())
+        config.set("$root.table-prefix", connection.tablePrefix())
+        config.set("$root.verify-tls", false)
+        config.set("$root.pool-size", 2)
+        config.set("$root.queue-capacity", 2)
+        config.set("history.enabled", historyEnabled)
+        config.save(folder.resolve(InventoriesConfig.CONFIG_FILENAME).toFile())
+        val library = folder.resolve("lib")
+        Files.createDirectories(library)
+        val driver = Path.of(Class.forName("org.mariadb.jdbc.Driver").protectionDomain.codeSource.location.toURI())
+        if (!Files.exists(library.resolve(driver.fileName))) Files.copy(driver, library.resolve(driver.fileName))
+        server.pluginManager.enablePlugin(multiverseInventories)
+        assertTrue(multiverseInventories.storageRuntime?.usesMariaDb() == true, "MariaDB startup failed")
+        serviceLocator = multiverseInventories.serviceLocator
+    }
+
+    private fun stopAndCaptureData(): Map<String, ByteArray> {
+        server.pluginManager.disablePlugin(multiverseInventories)
+        val folder = multiverseInventories.dataFolder.toPath()
+        return Files.walk(folder).use { paths ->
+            paths.filter { Files.isRegularFile(it) }.toList()
+                .associate { folder.relativize(it).toString() to Files.readAllBytes(it) }
+        }
+    }
+
+    private fun restoreData(folder: Path, files: Map<String, ByteArray>) {
+        files.forEach { (name, bytes) ->
+            val target = folder.resolve(name)
+            Files.createDirectories(target.parent)
+            Files.write(target, bytes)
+        }
+    }
+
+    private fun onlyBackup(folder: Path): Path = Files.list(folder.resolve("mariadb-backups")).use { it.toList().single() }
+
+    private fun queueReset(admin: PlayerMock): String {
+        assertTrue(server.dispatchCommand(admin, "inventorynexus storage reset"))
+        val prompt = Regex("Run /inventorynexus confirm (\\d+) within 30 seconds\\.")
+        val output = generateSequence { admin.nextComponentMessage() }
+            .map(PlainTextComponentSerializer.plainText()::serialize).toList()
+        return assertNotNull(output.firstNotNullOfOrNull(prompt::matchEntire), output.toString()).groupValues[1]
+    }
+
+    @Test
+    fun `legacy name snapshots and ordered name changes replay without stealing aliases`() {
+        val directory = multiverseInventories.dataFolder.toPath().resolve("name-journal")
+        val journal = DatabaseJournal(directory)
+        // The version-1 name section used the same length-prefixed strings and full replacement semantics.
+        java.io.DataOutputStream(Files.newOutputStream(directory.resolve("00000000000000000001.pending"))).use { out ->
+            out.writeInt(1)
+            out.writeInt(0)
+            out.writeInt(0)
+            out.writeBoolean(true)
+            out.writeInt(1)
+            for (value in listOf(first.playerUUID.toString(), "VersionOne")) {
+                val bytes = value.toByteArray(Charsets.UTF_8)
+                out.writeInt(bytes.size)
+                out.write(bytes)
+            }
+        }
+        val ordered = DatabaseJournal(directory)
+        ordered.append(DatabaseState.Edit.names(mapOf(first.playerUUID to "Original", second.playerUUID to "Other")))
+        ordered.append(DatabaseState.Edit.nameChanges(mapOf(first.playerUUID to "Renamed")))
+        val db = MariaDbProfileStorage.initialize(settings).join()
+        db.acquireWriterLease().join()
+        MariaDbLiveStorage(db, journal, 8, multiverseInventories.logger).use { live ->
+            assertEquals(mapOf(first.playerUUID to "Renamed", second.playerUUID to "Other"), live.readPlayerNames().join())
+            val mapper = PlayerNamesMapper(live)
+            mapper.loadMap()
+            assertFailsWith<IllegalStateException> { mapper.observeName(second.playerUUID, "rENAMED") }
+            assertFailsWith<CompletionException> { live.changePlayerNames(mapOf(second.playerUUID to "rENAMED")).join() }
+            assertFailsWith<CompletionException> {
+                db.apply(DatabaseState.Edit.nameChanges(mapOf(second.playerUUID to "RENAMED"))).join()
+            }
+            mapper.observeName(first.playerUUID, "FinalName")
+            mapper.observeName(second.playerUUID, "Renamed")
+            mapper.saveObservedNames().join()
+            assertEquals(first.playerUUID, mapper.getKey("finalname").get().playerUUID)
+            assertEquals(second.playerUUID, mapper.getKey("RENAMED").get().playerUUID)
+        }
+        MariaDbProfileStorage.open(settings).join().use { reopened ->
+            assertEquals(mapOf(first.playerUUID to "FinalName", second.playerUUID to "Renamed"), reopened.readPlayerNames().join())
+        }
+        assertTrue(journal.entries().isEmpty())
+    }
 
     private fun sql() = FixtureConnection(DriverManager.getConnection(
         "jdbc:mariadb://127.0.0.1:${settings.port()}/${settings.database()}?sslMode=disable", settings.username(), settings.password()))

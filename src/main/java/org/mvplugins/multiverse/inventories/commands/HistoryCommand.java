@@ -33,6 +33,7 @@ import java.util.regex.Pattern;
 @Service
 final class HistoryCommand extends InventoriesCommand {
 
+    private static final String PERMISSION = "inventorynexus.history";
     private static final Pattern RELATIVE_TIME = Pattern.compile("([0-9]+)([smhd])", Pattern.CASE_INSENSITIVE);
 
     private final MultiverseInventories plugin;
@@ -49,7 +50,7 @@ final class HistoryCommand extends InventoriesCommand {
     }
 
     @Subcommand("history")
-    @CommandPermission("inventorynexus.history")
+    @CommandPermission(PERMISSION)
     @Description("Browse inventory history by player, world group, and profile.")
     void history(MVCommandIssuer issuer) {
         if (!available(issuer)) {
@@ -64,14 +65,14 @@ final class HistoryCommand extends InventoriesCommand {
     }
 
     @Subcommand("history status")
-    @CommandPermission("inventorynexus.history")
+    @CommandPermission(PERMISSION)
     @Description("Show inventory history status and queue counts.")
     void status(MVCommandIssuer issuer) {
         issuer.getIssuer().sendMessage(history.status());
     }
 
     @Subcommand("history list")
-    @CommandPermission("inventorynexus.history")
+    @CommandPermission(PERMISSION)
     @CommandCompletion("@mvinvplayernames")
     @Description("List snapshots for a player name or UUID, 20 per page.")
     void list(MVCommandIssuer issuer, String player, @Default("1") int page) {
@@ -98,7 +99,7 @@ final class HistoryCommand extends InventoriesCommand {
     }
 
     @Subcommand("history show")
-    @CommandPermission("inventorynexus.history")
+    @CommandPermission(PERMISSION)
     @Description("Show the saved items and profile ownership for a snapshot ID.")
     void show(MVCommandIssuer issuer, long snapshotId) {
         if (!available(issuer)) {
@@ -121,7 +122,7 @@ final class HistoryCommand extends InventoriesCommand {
     }
 
     @Subcommand("history inspect")
-    @CommandPermission("inventorynexus.history")
+    @CommandPermission(PERMISSION)
     @CommandCompletion("@mvinvplayernames 30s|15m|2h|1d")
     @Description("Show a player's snapshot by time or #ID.")
     void inspect(MVCommandIssuer issuer, String player, String selector) {
@@ -144,7 +145,7 @@ final class HistoryCommand extends InventoriesCommand {
     }
 
     @Subcommand("history compare")
-    @CommandPermission("inventorynexus.history")
+    @CommandPermission(PERMISSION)
     @CommandCompletion("@mvinvplayernames 30s|15m|2h|1d current|30s|15m|2h|1d")
     @Description("Compare a snapshot with the player's live inventory or another snapshot.")
     void compare(MVCommandIssuer issuer, String player, String from, @Default("current") String to) {
@@ -174,7 +175,7 @@ final class HistoryCommand extends InventoriesCommand {
     }
 
     @Subcommand("history capture")
-    @CommandPermission("inventorynexus.history")
+    @CommandPermission(PERMISSION)
     @CommandCompletion("@players")
     @Description("Save a snapshot of an online player's current inventory.")
     void capture(MVCommandIssuer issuer, String playerName) {
@@ -288,7 +289,11 @@ final class HistoryCommand extends InventoriesCommand {
                 return;
             }
             Bukkit.getScheduler().runTask(plugin, () -> {
-                if (sender instanceof Player player && !player.isOnline()) {
+                if (!sender.hasPermission(PERMISSION)) {
+                    return;
+                }
+                if (sender instanceof Player player
+                        && (!player.isOnline() || Bukkit.getPlayer(player.getUniqueId()) != player)) {
                     return;
                 }
                 if (failure != null) {

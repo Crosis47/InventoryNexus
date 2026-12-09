@@ -177,14 +177,16 @@ final class ShareHandleListener implements MVInvListener {
             verifyCorrectPlayerName(player.getUniqueId(), player.getName());
             GlobalProfile globalProfile = FutureNow.get(profileDataSource.getGlobalProfile(GlobalProfileKey.of(player)));
             String world = player.getWorld().getName();
+            var reset = inventories.getStorageRuntime().resetGeneration()
+                    .filter(generation -> checkpoints.needsSeasonalReset(player, generation));
             var source = checkpoints.savedOwner(player).orElseGet(() -> new PlayerInventoryCheckpoints.Owner(
                     Strings.isNullOrEmpty(globalProfile.getLastWorld()) ? world : globalProfile.getLastWorld(),
                     player.getGameMode()));
             boolean pendingLoad = globalProfile.shouldLoadOnLogin();
-            var carried = checkpoints.savedInventoryOwners(player);
+            var carried = reset.isPresent() ? java.util.Optional.<SavedInventoryOwners>empty() : checkpoints.savedInventoryOwners(player);
             var edited = ShareTransitionOutcome.UNCHANGED;
             var pendingInventory = globalProfile.inventoryReloadSlots();
-            if (!pendingInventory.isEmpty()) {
+            if (reset.isEmpty() && !pendingInventory.isEmpty()) {
                 var routes = carried.orElseGet(() ->
                         SavedInventoryOwners.capture(ownership.policy(), player, source.world(), source.mode()));
                 edited = ReadOnlyShareHandler.reloadEditedInventory(inventories, player, routes, pendingInventory);
@@ -194,14 +196,15 @@ final class ShareHandleListener implements MVInvListener {
             }
             boolean policyChanged = carried.filter(saved -> !saved.reads().equals(
                     SavedInventoryOwners.capture(ownership.policy(), player, source.world(), source.mode()).reads())).isPresent();
-            var outcome = pendingLoad
+            var outcome = pendingLoad || reset.isPresent()
                     ? new ReadOnlyShareHandler(inventories, player).handleSharingWithOutcome().join()
                     : policyChanged ? ReadOnlyShareHandler.restoreAfterPolicyChange(inventories, player, carried.orElseThrow())
                     : reconcileSavedOwner(player, source);
-            if (policyChanged && outcome == ShareTransitionOutcome.VETOED) {
-                throw new IllegalStateException("An inventory policy handoff was cancelled for " + player.getName());
+            if ((policyChanged || reset.isPresent()) && outcome == ShareTransitionOutcome.VETOED) {
+                throw new IllegalStateException("The player's profile handoff was cancelled for " + player.getName());
             }
-            if (outcome == ShareTransitionOutcome.VETOED || (pendingLoad && outcome == ShareTransitionOutcome.UNCHANGED)) {
+            if (outcome == ShareTransitionOutcome.VETOED
+                    || (reset.isEmpty() && pendingLoad && outcome == ShareTransitionOutcome.UNCHANGED)) {
                 currentProfiles.put(player.getUniqueId(), new WorldAndMode(source.world(), source.mode()));
                 checkpoints.retainOwner(player, source);
                 if (edited == ShareTransitionOutcome.APPLIED && checkpoints.saveInventoryEdit(player)) {
@@ -210,8 +213,9 @@ final class ShareHandleListener implements MVInvListener {
                 }
             } else {
                 recordOwner(player, world, player.getGameMode());
+                reset.ifPresent(generation -> checkpoints.markSeasonalResetApplied(player, generation));
                 // The pending load remains replayable if native player data was not saved.
-                boolean saved = (policyChanged || pendingLoad || edited == ShareTransitionOutcome.APPLIED)
+                boolean saved = (policyChanged || pendingLoad || reset.isPresent() || edited == ShareTransitionOutcome.APPLIED)
                         && checkpoints.saveAppliedProfile(player);
                 boolean clearPendingLoad = pendingLoad && saved;
                 globalProfile.setLastKnownName(player.getName());

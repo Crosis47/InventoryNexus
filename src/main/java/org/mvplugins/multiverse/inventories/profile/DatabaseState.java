@@ -32,7 +32,11 @@ record DatabaseState(Map<Key, String> profiles, Map<UUID, GlobalProfile.Snapshot
     }
 
     /** A null value removes a row. A null name map leaves the name index intact. */
-    record Edit(List<ProfileEdit> profiles, List<GlobalEdit> globals, Map<UUID, String> names) {
+    record Edit(List<ProfileEdit> profiles, List<GlobalEdit> globals, Map<UUID, String> names,
+                Map<UUID, String> nameChanges) {
+        Edit(List<ProfileEdit> profiles, List<GlobalEdit> globals, Map<UUID, String> names) {
+            this(profiles, globals, names, null);
+        }
         static Edit profiles(List<ProfileEdit> profiles) {
             return new Edit(List.copyOf(profiles), List.of(), null);
         }
@@ -43,6 +47,10 @@ record DatabaseState(Map<Key, String> profiles, Map<UUID, GlobalProfile.Snapshot
 
         static Edit names(Map<UUID, String> names) {
             return new Edit(List.of(), List.of(), Map.copyOf(names));
+        }
+
+        static Edit nameChanges(Map<UUID, String> names) {
+            return new Edit(List.of(), List.of(), null, Map.copyOf(names));
         }
     }
 }

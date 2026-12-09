@@ -1,6 +1,5 @@
 package org.mvplugins.multiverse.inventories.commands;
 
-import com.dumptruckman.minecraft.util.Logging;
 import org.jetbrains.annotations.NotNull;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
@@ -24,9 +23,6 @@ import static org.mvplugins.multiverse.inventories.internal.locale.message.Messa
 final class MigrateCommand extends InventoriesCommand {
     private static final String PERMISSION = "inventorynexus.migrate";
 
-    private static final String IMPORTER_DOWNLOAD_URL = "https://modrinth.com/project/multiverse-inventoriesimporter/";
-    private static final String IMPORTER_LEARN_MORE_URL = "https://mvplugins.org/inventories/how-to/import-playerdata/";
-
     private final DataImportManager dataImportManager;
     private final CommandQueueManager commandQueueManager;
 
@@ -40,26 +36,25 @@ final class MigrateCommand extends InventoriesCommand {
     }
 
     @Subcommand("migrate")
-    @Syntax("<MultiInv|WorldInventories|PerWorldInventory>")
+    @Syntax("<source>")
     @CommandPermission(PERMISSION)
     @CommandCompletion("@dataimporters")
-    @Description("Import inventories from MultiInv/WorldInventories/PerWorldInventory plugin.")
+    @Description("Import inventories using an enabled InventoryNexus importer for the specified source.")
     void onMigrateCommand(
             MVCommandIssuer issuer,
 
             @Single
-            @Syntax("<MultiInv|WorldInventories|PerWorldInventory>")
+            @Syntax("<source>")
             String pluginName) {
 
-        if (dataImportManager.getEnabledImporterNames().isEmpty()) {
-            issuer.sendError(MVInvi18n.MIGRATE_IMPORTERNOTINSTALLED);
-            issuer.sendInfo(MVInvi18n.MIGRATE_DOWNLOADLINK, replace("{url}").with(IMPORTER_DOWNLOAD_URL));
-            issuer.sendInfo(MVInvi18n.MIGRATE_LEARNMORE, replace("{url}").with(IMPORTER_LEARN_MORE_URL));
-            return;
-        }
-
         dataImportManager.getImporter(pluginName)
-                .onEmpty(() -> issuer.sendError(MVInvi18n.MIGRATE_UNSUPPORTEDPLUGIN, replace("{plugin}").with(pluginName)))
+                .onEmpty(() -> {
+                    if (dataImportManager.getEnabledImporterNames().isEmpty()) {
+                        issuer.sendError(MVInvi18n.MIGRATE_IMPORTERNOTINSTALLED);
+                    } else {
+                        issuer.sendError(MVInvi18n.MIGRATE_UNSUPPORTEDPLUGIN, replace("{plugin}").with(pluginName));
+                    }
+                })
                 .peek(dataImporter -> {
                     if (!dataImporter.isEnabled()) {
                         issuer.sendError(MVInvi18n.MIGRATE_PLUGINNOTENABLED, replace("{plugin}").with(pluginName));

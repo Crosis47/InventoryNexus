@@ -76,6 +76,7 @@ public final class InventoriesConfig {
 
     private CommentedConfigurationHandle readCandidate() throws Exception {
         var handle = configHandle.readCandidate();
+        handle.getConfig().set("storage.mariadb.setup", null);
         var settings = ownerSettings(handle);
         validateShareRules("config.yml share-handling.gamemode-shares", settings.modeShares());
         StorageRuntime.validateConfiguration(handle.getConfig());

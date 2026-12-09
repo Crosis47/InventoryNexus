@@ -1,7 +1,6 @@
 storage:
   type: json
   mariadb:
-    setup: open
     host: localhost
     port: 3306
     database: inventorynexus

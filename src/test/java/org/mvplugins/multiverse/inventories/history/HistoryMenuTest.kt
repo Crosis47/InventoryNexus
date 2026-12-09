@@ -1,5 +1,6 @@
 package org.mvplugins.multiverse.inventories.history
 
+import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.event.inventory.ClickType
 import org.bukkit.event.inventory.InventoryAction
@@ -10,13 +11,48 @@ import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.ItemStack
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import java.time.Instant
+import java.util.Optional
+import java.util.concurrent.CompletableFuture
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class HistoryMenuTest : TestWithMockBukkit() {
+
+    @Test
+    fun `deferred previews require current permission origin and latest request`() {
+        val viewer = server.addPlayer()
+        val permission = "inventorynexus.history"
+        val access = viewer.addAttachment(multiverseInventories, permission, true)
+        val menu = serviceLocator.getService(HistoryMenu::class.java)
+
+        fun request(message: String): CompletableFuture<Optional<HistoryStore.Snapshot>> =
+            CompletableFuture<Optional<HistoryStore.Snapshot>>().also { menu.preview(viewer, it, message) }
+
+        val denied = request("denied")
+        denied.complete(Optional.empty())
+        access.setPermission(permission, false)
+        server.scheduler.performOneTick()
+        assertNull(viewer.nextMessage())
+
+        access.setPermission(permission, true)
+        val oldOrigin = request("old origin")
+        viewer.openInventory(Bukkit.createInventory(null, 9))
+        oldOrigin.complete(Optional.empty())
+        server.scheduler.performOneTick()
+        assertNull(viewer.nextMessage())
+
+        val superseded = request("superseded")
+        val latest = request("latest")
+        superseded.complete(Optional.empty())
+        latest.complete(Optional.empty())
+        server.scheduler.performOneTick()
+        assertEquals("latest", viewer.nextMessage())
+        assertNull(viewer.nextMessage())
+    }
 
     @Test
     fun `snapshot inventory and ender chest block item transfers and allow navigation`() {
@@ -67,6 +103,11 @@ class HistoryMenuTest : TestWithMockBukkit() {
             server.pluginManager.callEvent(event)
             assertTrue(event.isCancelled)
         }
+        val permission = viewer.addAttachment(multiverseInventories, "inventorynexus.history", false)
+        click(53)
+        server.scheduler.performOneTick()
+        assertSame(preview, viewer.openInventory.topInventory)
+        viewer.removeAttachment(permission)
         click(53)
         assertSame(preview, viewer.openInventory.topInventory)
         server.scheduler.performOneTick()
