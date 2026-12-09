@@ -15,7 +15,7 @@ class InjectionTest : TestWithMockBukkit() {
 
     @Test
     fun `InventoriesCommand are available as a service`() {
-        assertEquals(34, serviceLocator.getAllActiveServices(InventoriesCommand::class.java).size)
+        assertEquals(35, serviceLocator.getAllActiveServices(InventoriesCommand::class.java).size)
     }
 
     @Test

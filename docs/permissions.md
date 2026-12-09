@@ -38,6 +38,7 @@ Each command checks its permission before queuing an action. The sender who queu
 
 | Permission | Commands | What the grant allows |
 | --- | --- | --- |
+| Any of `inventorynexus.history`, `inventorynexus.view`, or `inventorynexus.view.modify` | `/inventorynexus admin` | Open the in-game admin menu. Each branch checks its own permission. Current Inventory is read-only with `inventorynexus.view` and editable with `inventorynexus.view.modify`. |
 | `inventorynexus.view` | `/inventorynexus view <player> <world>` | Open a read-only view of an online or offline player's inventory for a world. |
 | `inventorynexus.view.modify` | `/inventorynexus modify <player> <world>` | Open the inventory editor for a player and world. This command checks `inventorynexus.view.modify` directly. Grant `inventorynexus.view` as well for access to `/inventorynexus view`. |
 | `inventorynexus.give` | `/inventorynexus give` | Add an item to a player's live or stored inventory for the selected world and profile. |

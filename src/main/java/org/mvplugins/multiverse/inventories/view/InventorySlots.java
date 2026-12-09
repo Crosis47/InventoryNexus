@@ -36,6 +36,12 @@ public record InventorySlots(ItemStack[] contents, ItemStack[] armor, ItemStack 
         return result;
     }
 
+    static Sharable<?> shareForSlot(int slot) {
+        if (slot < 36) return Sharables.INVENTORY;
+        if (slot < 40) return Sharables.ARMOR;
+        return Sharables.OFF_HAND;
+    }
+
     List<InventoryProfileChange> changes(InventorySlots revised, Map<Sharable<?>, ProfileKey> owners) {
         var changes = new ArrayList<InventoryProfileChange>();
         for (var share : SHARES) {

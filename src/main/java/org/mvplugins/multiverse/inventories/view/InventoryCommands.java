@@ -2,6 +2,7 @@ package org.mvplugins.multiverse.inventories.view;
 
 import jakarta.inject.Inject;
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.jvnet.hk2.annotations.Service;
@@ -20,6 +21,7 @@ import static org.mvplugins.multiverse.inventories.internal.locale.message.Messa
 public final class InventoryCommands {
     public static final String VIEW_PERMISSION = "inventorynexus.view";
     public static final String MODIFY_PERMISSION = "inventorynexus.view.modify";
+    static final int BACK_SLOT = 45;
 
     private final MultiverseInventories plugin;
     private final InventoryDataProvider data;
@@ -48,32 +50,7 @@ public final class InventoryCommands {
                 if (failure != null) {
                     throw new CompletionException(failure);
                 }
-                if (!data.isCurrent(snapshot, target)) {
-                    throw InventoryProfileChange.conflict();
-                }
-                String world = snapshot.world();
-                if (snapshot.data().status == InventoryStatus.NO_DATA_FOUND) {
-                    issuer.sendError(snapshot.data().status.message(name, world));
-                    return;
-                }
-                if (modify && viewer.getUniqueId().equals(snapshot.target())
-                        && snapshot.liveOwners().entrySet().stream().anyMatch(entry ->
-                            InventorySlots.SHARES.contains(entry.getKey())
-                            && entry.getValue().equals(snapshot.owners().get(entry.getKey())))) {
-                    issuer.sendError(MVInvi18n.INVENTORY_MODIFYLIVESELF);
-                    return;
-                }
-                var holder = modify ? new ModifiableInventoryHolder(target, viewer, snapshot) : new ReadOnlyInventoryHolder();
-                var inventory = Bukkit.createInventory(holder, 45, (modify ? "Modify " : "") + name + " @ " + world);
-                gui.populateInventoryGUI(inventory, snapshot.data(), modify);
-                viewer.openInventory(inventory);
-                if (viewer.getOpenInventory().getTopInventory().getHolder() != holder) {
-                    return;
-                }
-                issuer.sendInfo(snapshot.data().status.message(name, world));
-                if (modify) {
-                    issuer.sendInfo("Click two target slots to move or swap items. Closing saves completed moves.");
-                }
+                show(issuer, viewer, target, snapshot, name, snapshot.world(), modify, null);
             } catch (RuntimeException error) {
                 var cause = unwrap(error);
                 issuer.sendError(MVInvi18n.INVENTORY_LOADFAILED,
@@ -84,6 +61,66 @@ public final class InventoryCommands {
                 }
             }
         }));
+    }
+
+    public void showProfile(MVCommandIssuer issuer, Player viewer, InventorySnapshot snapshot, String name,
+                            String scope, Runnable back) {
+        boolean modify = canUse(viewer, MODIFY_PERMISSION) && !isOwnLiveInventory(viewer, snapshot);
+        if (!modify && !canUse(viewer, VIEW_PERMISSION)) {
+            if (canUse(viewer, MODIFY_PERMISSION)) {
+                issuer.sendError(MVInvi18n.INVENTORY_MODIFYLIVESELF);
+            }
+            return;
+        }
+        show(issuer, viewer, Bukkit.getOfflinePlayer(snapshot.target()), snapshot, name, scope, modify, back);
+    }
+
+    private void show(MVCommandIssuer issuer, Player viewer, OfflinePlayer target, InventorySnapshot snapshot,
+                      String name, String scope, boolean modify, Runnable back) {
+        if (!data.isCurrent(snapshot, target)) {
+            throw InventoryProfileChange.conflict();
+        }
+        if (snapshot.data().status == InventoryStatus.NO_DATA_FOUND) {
+            if (back != null) {
+                issuer.sendError("No current inventory data for " + name + " in " + scope + ".");
+            } else {
+                issuer.sendError(snapshot.data().status.message(name, scope));
+            }
+            return;
+        }
+        if (modify && isOwnLiveInventory(viewer, snapshot)) {
+            issuer.sendError(MVInvi18n.INVENTORY_MODIFYLIVESELF);
+            return;
+        }
+        var holder = modify ? new ModifiableInventoryHolder(target, viewer, snapshot, back)
+                : back == null ? new ReadOnlyInventoryHolder() : new ReadOnlyInventoryHolder((who, slot) -> {
+                    if (who == viewer && slot == BACK_SLOT
+                            && (canUse(viewer, VIEW_PERMISSION) || canUse(viewer, MODIFY_PERMISSION))) {
+                        back.run();
+                    }
+                });
+        var inventory = Bukkit.createInventory(holder, back == null ? 45 : 54,
+                (modify ? "Modify " : "") + name + " @ " + scope);
+        gui.populateInventoryGUI(inventory, snapshot.data(), modify);
+        if (back != null) {
+            inventory.setItem(BACK_SLOT, gui.createFillerItem(Material.ARROW, "Back",
+                    modify ? "Return and save completed moves" : "Return to profiles"));
+        }
+        viewer.openInventory(inventory);
+        if (viewer.getOpenInventory().getTopInventory().getHolder() != holder) {
+            return;
+        }
+        if (back == null) {
+            issuer.sendInfo(snapshot.data().status.message(name, scope));
+        }
+        if (modify) {
+            issuer.sendInfo("Click two target slots to move or swap items. Closing saves completed moves.");
+        }
+    }
+
+    private static boolean isOwnLiveInventory(Player viewer, InventorySnapshot snapshot) {
+        return viewer.getUniqueId().equals(snapshot.target()) && InventorySlots.SHARES.stream().anyMatch(share ->
+                snapshot.owners().containsKey(share) && snapshot.owners().get(share).equals(snapshot.liveOwners().get(share)));
     }
 
     static Throwable unwrap(Throwable error) {

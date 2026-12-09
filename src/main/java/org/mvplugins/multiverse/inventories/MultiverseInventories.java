@@ -18,7 +18,7 @@ import org.mvplugins.multiverse.inventories.command.MVInvCommandPermissions;
 import org.mvplugins.multiverse.inventories.commands.InventoriesCommand;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
 import org.mvplugins.multiverse.inventories.handleshare.WriteOnlyShareHandler;
-import org.mvplugins.multiverse.inventories.history.HistoryMenu;
+import org.mvplugins.multiverse.inventories.history.InventoryAdminMenu;
 import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
 import org.mvplugins.multiverse.inventories.history.InventoryHistory;
 import org.mvplugins.multiverse.inventories.integration.multiverse.MultiverseIntegration;
@@ -189,7 +189,7 @@ public class MultiverseInventories extends JavaPlugin {
                 bulkEdits.close();
             }
             if (ready) {
-                cleanUp("close the history menu", () -> getService(HistoryMenu.class).close());
+                cleanUp("close the inventory admin menu", () -> getService(InventoryAdminMenu.class).close());
                 saveOnlinePlayers();
             }
         } finally {

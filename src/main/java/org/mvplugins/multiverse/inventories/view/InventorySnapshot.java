@@ -13,5 +13,11 @@ import java.util.UUID;
 public record InventorySnapshot(UUID target, String world, ProfileType type, Map<Sharable<?>, ProfileKey> owners,
                                 Map<Sharable<?>, ProfileKey> liveOwners, Player session,
                                 PlayerInventoryCheckpoints.Owner active, PlayerInventoryCheckpoints.Owner physical,
-                                boolean directLive, PlayerInventoryData data) {
+                                boolean directLive, PlayerInventoryData data, ProfileKey selectedProfile) {
+    public InventorySnapshot(UUID target, String world, ProfileType type, Map<Sharable<?>, ProfileKey> owners,
+                             Map<Sharable<?>, ProfileKey> liveOwners, Player session,
+                             PlayerInventoryCheckpoints.Owner active, PlayerInventoryCheckpoints.Owner physical,
+                             boolean directLive, PlayerInventoryData data) {
+        this(target, world, type, owners, liveOwners, session, active, physical, directLive, data, null);
+    }
 }

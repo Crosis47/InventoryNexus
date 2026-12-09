@@ -21,6 +21,7 @@ public final class ModifiableInventoryHolder implements InventoryHolder {
     private final ProfileType profileType;
     private final Player editor;
     private final InventorySnapshot snapshot;
+    private final Runnable back;
     private final InventorySlots original;
     private final ItemStack[] draft;
     private int selected = -1;
@@ -29,20 +30,25 @@ public final class ModifiableInventoryHolder implements InventoryHolder {
     @ApiStatus.AvailableSince("5.2")
     public ModifiableInventoryHolder(@NotNull OfflinePlayer targetPlayer, @NotNull String worldName,
                                      @NotNull ProfileType profileType) {
-        this(targetPlayer, worldName, profileType, null, null);
+        this(targetPlayer, worldName, profileType, null, null, null);
     }
 
     ModifiableInventoryHolder(OfflinePlayer target, Player editor, InventorySnapshot snapshot) {
-        this(target, snapshot.world(), snapshot.type(), editor, snapshot);
+        this(target, editor, snapshot, null);
+    }
+
+    ModifiableInventoryHolder(OfflinePlayer target, Player editor, InventorySnapshot snapshot, Runnable back) {
+        this(target, snapshot.world(), snapshot.type(), editor, snapshot, back);
     }
 
     private ModifiableInventoryHolder(OfflinePlayer target, String world, ProfileType type,
-                                      Player editor, InventorySnapshot snapshot) {
+                                      Player editor, InventorySnapshot snapshot, Runnable back) {
         targetPlayer = target;
         worldName = world;
         profileType = type;
         this.editor = editor;
         this.snapshot = snapshot;
+        this.back = back;
         original = snapshot == null ? null : InventorySlots.of(snapshot.data());
         draft = original == null ? null : new ItemStack[41];
         if (draft != null) {
@@ -75,6 +81,10 @@ public final class ModifiableInventoryHolder implements InventoryHolder {
         if (from == slot) {
             return;
         }
+        if (snapshot.selectedProfile() != null && !canMoveWithinProfile(from, slot)) {
+            viewer.sendMessage("Choose two slots owned by the same live or stored inventory.");
+            return;
+        }
         var moving = draft[from];
         var displaced = draft[slot];
         if (!gui.isValidItemForSlot(moving, slot) || (displaced != null && !gui.isValidItemForSlot(displaced, from))) {
@@ -85,6 +95,25 @@ public final class ModifiableInventoryHolder implements InventoryHolder {
         draft[from] = displaced;
         display(top, slot, gui);
         display(top, from, gui);
+    }
+
+    private boolean canMoveWithinProfile(int from, int to) {
+        var source = InventorySlots.shareForSlot(from);
+        var destination = InventorySlots.shareForSlot(to);
+        return snapshot.owners().containsKey(destination)
+                && snapshot.selectedProfile().equals(snapshot.liveOwners().get(source))
+                == snapshot.selectedProfile().equals(snapshot.liveOwners().get(destination));
+    }
+
+    public boolean isBackSlot(int slot) {
+        return back != null && slot == InventoryCommands.BACK_SLOT;
+    }
+
+    public void navigateBack(Player viewer) {
+        if (back != null && viewer == editor && (InventoryCommands.canUse(viewer, InventoryCommands.MODIFY_PERMISSION)
+                || InventoryCommands.canUse(viewer, InventoryCommands.VIEW_PERMISSION))) {
+            back.run();
+        }
     }
 
     private void display(Inventory top, int slot, InventoryGUIHelper gui) {

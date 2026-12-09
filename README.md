@@ -9,6 +9,7 @@ Run `./gradlew build` with Java 21. Use `gradlew.bat build` on Windows. The inst
 ## Commands and integrations
 
 - `/inventorynexus` or `/in` opens help. The `/mvinv` root is retained for existing scripts.
+- `/inventorynexus admin` opens the in-game inventory administration menu. Choose **Snapshot History** or **Current Inventory**, then select a player, a world or group, and a game-mode profile if enabled. History continues to the snapshot list. Current Inventory opens the selected live or stored profile with editing enabled for users with `inventorynexus.view.modify`.
 - `/inventorynexus lastlocation <world>` resolves a stored location or the loaded world's spawn.
 - `/inventorynexus integrations` reports integration status.
 - Administrative operations that require confirmation use `/inventorynexus confirm <code>`.
@@ -48,7 +49,7 @@ history:
 
 InventoryNexus records changed inventories during play and takes snapshots on world and game-mode changes, death, disconnect, shutdown, and supported online inventory edits. Use `history.triggers` to adjust event capture. Setting the periodic interval to `0` keeps the event and manual captures. History starts when you enable it and stores complete inventory contents separately from current profiles.
 
-- `/inventorynexus history` opens the in-game browser. Select a player with snapshots, then a world group or individual world. If game-mode profiles are enabled, select a profile before choosing a snapshot.
+- Choose **Snapshot History** in `/inventorynexus admin` to browse snapshots. `/inventorynexus history` is a shortcut to the history player list.
 - `/inventorynexus history status` shows whether capture is enabled, pending operations, and startup totals.
 - `/inventorynexus history capture <online-player>` takes a manual snapshot and prints its ID after it is saved.
 - `/inventorynexus history list <player> [page]` opens the snapshot browser in-game. It accepts a known player name or UUID and shows 20 snapshots per page.

@@ -25,7 +25,9 @@ import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileScope;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 
@@ -37,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
@@ -88,6 +91,42 @@ public final class InventoryDataProvider {
                 .thenCompose(canonical -> load(target, canonical, null));
     }
 
+    public CompletableFuture<List<ProfileKey>> listProfiles(GlobalProfileKey target) {
+        // Scan sequentially so a server with many worlds does not fill the storage queue in one click.
+        return onServer(() -> {
+            var allowed = Set.copyOf(ProfileTypes.getApplicableTypes());
+            var online = target.getOnlinePlayer();
+            var profiles = new HashSet<ProfileKey>();
+            if (online != null) {
+                liveRoutes(online).values().stream().filter(key -> allowed.contains(key.getProfileType()))
+                        .forEach(profiles::add);
+            }
+            return listStoredProfiles(target, ContainerType.GROUP, allowed, profiles)
+                    .thenCompose(ignored -> listStoredProfiles(target, ContainerType.WORLD, allowed, profiles))
+                    .thenApply(ignored -> List.copyOf(profiles));
+        }).thenCompose(future -> future);
+    }
+
+    private CompletableFuture<Void> listStoredProfiles(GlobalProfileKey target, ContainerType type,
+                                                       Set<ProfileType> allowed, Set<ProfileKey> result) {
+        return source.listContainerDataNamesAsync(type).thenCompose(names -> {
+            var scan = CompletableFuture.<Void>completedFuture(null);
+            for (String name : names) {
+                var scope = ProfileScope.of(type, name, target);
+                scan = scan.thenCompose(ignored -> source.listStoredProfileTypes(scope)).thenAccept(types ->
+                        types.forEach(id -> ProfileTypes.forName(id).filter(allowed::contains)
+                                .forEach(profileType -> result.add(scope.forProfileType(profileType)))));
+            }
+            return scan;
+        });
+    }
+
+    /** Loads only the selected ownership scope, including its authoritative live shares. */
+    public CompletableFuture<InventorySnapshot> loadProfile(ProfileKey profile) {
+        return onServer(() -> beginLoad(profile.getOfflinePlayer(), profile.getDataName(), profile.getProfileType(),
+                profile)).thenCompose(future -> future);
+    }
+
     private CompletableFuture<String> resolveWorld(String world) {
         return knownWorld(world).map(CompletableFuture::completedFuture).orElseGet(() ->
                 source.listContainerDataNamesAsync(ContainerType.WORLD).thenApply(names -> names.stream()
@@ -103,10 +142,11 @@ public final class InventoryDataProvider {
     }
 
     private CompletableFuture<InventorySnapshot> load(OfflinePlayer target, String world, ProfileType requested) {
-        return onServer(() -> beginLoad(target, knownWorld(world).orElse(world), requested)).thenCompose(future -> future);
+        return onServer(() -> beginLoad(target, knownWorld(world).orElse(world), requested, null)).thenCompose(future -> future);
     }
 
-    private CompletableFuture<InventorySnapshot> beginLoad(OfflinePlayer target, String world, ProfileType requested) {
+    private CompletableFuture<InventorySnapshot> beginLoad(OfflinePlayer target, String world, ProfileType requested,
+                                                           ProfileKey profile) {
         var policy = ownership.policy();
         var online = Bukkit.getPlayer(target.getUniqueId());
         var active = online == null ? null : checkpoints.activeOwner(online);
@@ -132,6 +172,33 @@ public final class InventoryDataProvider {
             liveData.put(Sharables.SATURATION, online.getSaturation());
             liveData.put(Sharables.LAST_LOCATION, online.getLocation());
         }
+        if (profile != null) {
+            var configured = configuredShares(policy, target, profile);
+            return source.findPlayerProfile(profile).thenCompose(stored -> onServer(() -> {
+                var owners = new HashMap<Sharable<?>, ProfileKey>();
+                var values = new HashMap<Sharable<?>, Object>();
+                boolean hasLive = false;
+                boolean hasStored = false;
+                for (var share : DISPLAY) {
+                    if (profile.equals(liveRoutes.get(share))) {
+                        hasLive = true;
+                        owners.put(share, profile);
+                        values.put(share, liveData.get(share));
+                    } else if (stored.isPresent()) {
+                        var value = stored.get().get(share);
+                        if (value != null || configured.contains(share)) {
+                            hasStored = true;
+                            owners.put(share, profile);
+                            values.put(share, value);
+                        }
+                    }
+                }
+                var status = status(hasLive, hasStored);
+                return new InventorySnapshot(target.getUniqueId(), world, requested, Map.copyOf(owners), liveRoutes,
+                        online, active, physical, false, data(values, status, requested,
+                        policy.settings().optionalShares().contains(Sharables.LAST_LOCATION)), profile);
+            }));
+        }
         if (active != null && (active.world().equalsIgnoreCase(world) || online.getWorld().getName().equalsIgnoreCase(world))
                 && (requested == null || requested.equals(policy.settings().type(active.mode())))) {
             var layout = new Layout(policy.settings().type(active.mode()), liveRoutes);
@@ -151,17 +218,41 @@ public final class InventoryDataProvider {
             for (var share : DISPLAY) {
                 var key = layout.owners().get(share);
                 values.put(share, key == null ? null : key.equals(liveRoutes.get(share))
-                        ? liveData.get(share) : profiles.get(key).map(profile -> profile.get(share)).orElse(null));
+                        ? liveData.get(share) : profiles.get(key).map(stored -> stored.get(share)).orElse(null));
             }
             boolean hasLive = DISPLAY.stream().anyMatch(share ->
                     layout.owners().containsKey(share) && layout.owners().get(share).equals(liveRoutes.get(share)));
             boolean hasStored = profiles.values().stream().anyMatch(Optional::isPresent);
-            var status = hasLive ? (hasStored ? InventoryStatus.MIXED_INVENTORY : InventoryStatus.LIVE_INVENTORY)
-                    : (hasStored ? InventoryStatus.STORED_INVENTORY : InventoryStatus.NO_DATA_FOUND);
+            var status = status(hasLive, hasStored);
             return new InventorySnapshot(target.getUniqueId(), world, layout.type(), layout.owners(), liveRoutes,
                     online, active, physical, false, data(values, status, layout.type(),
                     policy.settings().optionalShares().contains(Sharables.LAST_LOCATION)));
         })));
+    }
+
+    private Set<Sharable<?>> configuredShares(ProfileOwnership.Policy policy, OfflinePlayer target, ProfileKey profile) {
+        var worlds = new HashSet<String>();
+        if (profile.getContainerType() == ContainerType.WORLD) {
+            worlds.add(profile.getDataName());
+        } else {
+            var group = groups.getGroup(profile.getDataName());
+            if (group != null) {
+                worlds.addAll(group.getApplicableWorlds());
+                Bukkit.getWorlds().forEach(world -> worlds.add(world.getName()));
+            }
+        }
+        var shares = new HashSet<Sharable<?>>();
+        worlds.forEach(world -> layout(policy, target, world, profile.getProfileType()).owners().forEach((share, owner) -> {
+            if (owner.equals(profile)) {
+                shares.add(share);
+            }
+        }));
+        return shares;
+    }
+
+    private static InventoryStatus status(boolean live, boolean stored) {
+        return live ? (stored ? InventoryStatus.MIXED_INVENTORY : InventoryStatus.LIVE_INVENTORY)
+                : (stored ? InventoryStatus.STORED_INVENTORY : InventoryStatus.NO_DATA_FOUND);
     }
 
     private CompletableFuture<Layout> selectLayout(List<Layout> layouts, ProfileReads reads,
@@ -284,7 +375,8 @@ public final class InventoryDataProvider {
                 || !Objects.equals(snapshot.active(), checkpoints.activeOwner(current)))) {
             return false;
         }
-        return live.equals(snapshot.liveOwners()) && (snapshot.directLive()
+        // An explicitly selected profile keeps its key even when its configuration changes.
+        return live.equals(snapshot.liveOwners()) && (snapshot.selectedProfile() != null || snapshot.directLive()
                 || layout(policy, target, snapshot.world(), snapshot.type()).owners().equals(snapshot.owners()));
     }
 

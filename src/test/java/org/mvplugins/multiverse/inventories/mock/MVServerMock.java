@@ -1,15 +1,19 @@
 package org.mvplugins.multiverse.inventories.mock;
 
+import com.destroystokyo.paper.profile.PlayerProfile;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
 import org.jetbrains.annotations.NotNull;
 import org.mockbukkit.mockbukkit.ServerMock;
 import org.mockbukkit.mockbukkit.command.CommandMapMock;
+import org.mockbukkit.mockbukkit.profile.PlayerProfileMock;
 import org.mockbukkit.mockbukkit.world.WorldMock;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 public class MVServerMock extends ServerMock {
 
@@ -31,6 +35,16 @@ public class MVServerMock extends ServerMock {
     @Override
     public @NotNull File getWorldContainer() {
         return this.worldContainer;
+    }
+
+    @Override
+    public PlayerProfileMock createProfile(UUID id) {
+        return new PlayerProfileMock(null, id) {
+            @Override
+            public CompletableFuture<PlayerProfile> update() {
+                return CompletableFuture.completedFuture(this);
+            }
+        };
     }
 
     @Override

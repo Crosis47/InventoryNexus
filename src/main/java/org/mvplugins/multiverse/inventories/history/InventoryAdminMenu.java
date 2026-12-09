@@ -17,7 +17,12 @@ import org.bukkit.inventory.meta.SkullMeta;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandIssuer;
+import org.mvplugins.multiverse.inventories.profile.PlayerNamesMapper;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
+import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
+import org.mvplugins.multiverse.inventories.view.InventoryCommands;
+import org.mvplugins.multiverse.inventories.view.InventoryDataProvider;
 import org.mvplugins.multiverse.inventories.view.ReadOnlyInventoryHolder;
 
 import java.time.Duration;
@@ -39,86 +44,164 @@ import java.util.function.LongConsumer;
 import static org.mvplugins.multiverse.inventories.history.HistoryInventory.Section.*;
 
 @Service
-public final class HistoryMenu {
+public final class InventoryAdminMenu {
 
     public static final int ENTRIES_PER_PAGE = 20;
     private static final int BACK = 45;
     private static final int DETAILS = 49;
     private static final int ENDER_CHEST_BUTTON = 53;
-    private static final String PERMISSION = "inventorynexus.history";
+    public static final String HISTORY_PERMISSION = "inventorynexus.history";
+    private static final Comparator<Scope> SCOPE_ORDER = Comparator.comparing((Scope scope) -> scope.type() != ContainerType.GROUP)
+            .thenComparing(Scope::name, String.CASE_INSENSITIVE_ORDER).thenComparing(Scope::name);
 
     private final MultiverseInventories plugin;
     private final InventoryHistory history;
     private final InventoriesConfig config;
+    private final PlayerNamesMapper names;
+    private final InventoryDataProvider data;
+    private final InventoryCommands inventories;
     private final Map<UUID, Object> requests = new HashMap<>();
     private final Cache<UUID, CompletableFuture<PlayerProfile>> skins = Caffeine.newBuilder()
             .maximumSize(512).expireAfterWrite(Duration.ofMinutes(10)).build();
 
     @Inject
-    HistoryMenu(MultiverseInventories plugin, InventoryHistory history, InventoriesConfig config) {
+    InventoryAdminMenu(MultiverseInventories plugin, InventoryHistory history, InventoriesConfig config,
+                       PlayerNamesMapper names, InventoryDataProvider data, InventoryCommands inventories) {
         this.plugin = plugin;
         this.history = history;
         this.config = config;
+        this.names = names;
+        this.data = data;
+        this.inventories = inventories;
+    }
+
+    public void open(Player viewer, MVCommandIssuer issuer) {
+        if (!Access.ADMIN.allows(viewer)) {
+            issuer.sendError("You do not have permission to use the InventoryNexus admin menu.");
+            return;
+        }
+        var actions = new HashMap<Integer, Runnable>();
+        var menu = create(viewer, 27, "InventoryNexus Admin", actions, Access.ADMIN);
+        menu.setItem(11, icon(Material.WRITTEN_BOOK, "Snapshot History", List.of()));
+        actions.put(11, () -> {
+            if (Access.HISTORY.allows(viewer)) {
+                browsePlayers(viewer, 1, () -> open(viewer, issuer));
+            } else {
+                issuer.sendError("You do not have permission to browse snapshot history.");
+            }
+        });
+        menu.setItem(15, icon(Material.CHEST, "Current Inventory", List.of("View or edit a player's inventory")));
+        actions.put(15, () -> {
+            if (Access.CURRENT.allows(viewer)) {
+                browseCurrentPlayers(viewer, issuer, 1);
+            } else {
+                issuer.sendError("You do not have permission to view or edit current inventories.");
+            }
+        });
+        viewer.openInventory(menu);
+    }
+
+    private void browseCurrentPlayers(Player viewer, MVCommandIssuer issuer, long page) {
+        var players = new HashMap<UUID, GlobalProfileKey>();
+        names.getKeys().forEach(key -> players.put(key.getPlayerUUID(), key));
+        Bukkit.getOnlinePlayers().forEach(player -> players.put(player.getUniqueId(), GlobalProfileKey.of(player)));
+        var choices = players.values().stream().sorted(Comparator
+                        .comparing(GlobalProfileKey::getPlayerName, String.CASE_INSENSITIVE_ORDER)
+                        .thenComparing(GlobalProfileKey::getPlayerUUID))
+                .skip(offset(page)).limit(ENTRIES_PER_PAGE + 1)
+                .map(player -> playerChoice(player.getPlayerUUID(), player.getPlayerName(),
+                        () -> browseCurrentProfiles(viewer, issuer, player, () -> browseCurrentPlayers(viewer, issuer, page))))
+                .toList();
+        showPage(viewer, "Current inventory · Players", "No current inventory players on this page.", page, choices,
+                selected -> browseCurrentPlayers(viewer, issuer, selected), () -> open(viewer, issuer), Access.CURRENT);
+    }
+
+    private void browseCurrentProfiles(Player viewer, MVCommandIssuer issuer, GlobalProfileKey player, Runnable back) {
+        boolean selectMode = config.getEnableGamemodeShareHandling();
+        request(viewer, data.listProfiles(player), Access.CURRENT, profiles -> {
+            var scopes = new TreeMap<Scope, List<ProfileChoice>>(SCOPE_ORDER);
+            for (var profile : profiles) {
+                var scope = new Scope(profile.getContainerType(), profile.getDataName());
+                var mode = profile.getProfileType().getName();
+                var label = selectMode ? scope.name() + " · " + words(mode) : scope.name();
+                scopes.computeIfAbsent(scope, ignored -> new ArrayList<>()).add(new ProfileChoice(mode, previous ->
+                        request(viewer, data.loadProfile(profile), Access.CURRENT, snapshot ->
+                                inventories.showProfile(issuer, viewer, snapshot, player.getPlayerName(), label, previous))));
+            }
+            scopes.values().forEach(choices -> choices.sort(Comparator.comparing(ProfileChoice::name)));
+            showScopes(viewer, player.getPlayerName(), scopes, selectMode, 1, back, Access.CURRENT);
+        });
     }
 
     public void browsePlayers(Player viewer, long page) {
-        request(viewer, history.store().listPlayers(ENTRIES_PER_PAGE + 1, offset(page)), players -> {
-            var choices = players.stream().map(player -> new Choice(Material.PLAYER_HEAD, player.name(),
-                    List.of(player.id().toString()), () -> browseProfiles(viewer, player, () -> browsePlayers(viewer, page)),
-                    player.id()))
+        browsePlayers(viewer, page, null);
+    }
+
+    private void browsePlayers(Player viewer, long page, Runnable back) {
+        if (!history.enabled()) {
+            viewer.sendMessage(history.status());
+            return;
+        }
+        request(viewer, history.store().listPlayers(ENTRIES_PER_PAGE + 1, offset(page)), Access.HISTORY, players -> {
+            var choices = players.stream().map(player -> playerChoice(player.id(), player.name(),
+                    () -> browseProfiles(viewer, player, () -> browsePlayers(viewer, page, back))))
                     .toList();
             showPage(viewer, "Inventory history · Players", "No players with inventory snapshots on this page.",
-                    page, choices, selected -> browsePlayers(viewer, selected), null);
+                    page, choices, selected -> browsePlayers(viewer, selected, back), back, Access.HISTORY);
         });
+    }
+
+    private static Choice playerChoice(UUID id, String name, Runnable open) {
+        return new Choice(Material.PLAYER_HEAD, name, List.of(id.toString()), open, id);
     }
 
     private void browseProfiles(Player viewer, HistoryStore.PlayerEntry player, Runnable back) {
-        request(viewer, history.store().listLayouts(player.id()), layouts -> {
-            var scopes = new TreeMap<Scope, Map<String, Set<String>>>(
-                    Comparator.comparing((Scope scope) -> scope.type() != ContainerType.GROUP)
-                            .thenComparing(Scope::name, String.CASE_INSENSITIVE_ORDER).thenComparing(Scope::name));
+        request(viewer, history.store().listLayouts(player.id()), Access.HISTORY, layouts -> {
+            boolean selectMode = config.getEnableGamemodeShareHandling();
+            var streams = new TreeMap<Scope, Map<String, Set<String>>>(SCOPE_ORDER);
             for (var layout : layouts) {
                 for (var owner : owners(layout.owners())) {
-                    scopes.computeIfAbsent(owner.scope(), ignored -> new TreeMap<>())
-                            .computeIfAbsent(owner.profile(), ignored -> new HashSet<>()).add(layout.stream());
+                    streams.computeIfAbsent(owner.scope(), ignored -> new TreeMap<>())
+                            .computeIfAbsent(selectMode ? owner.profile() : "", ignored -> new HashSet<>()).add(layout.stream());
                 }
             }
-            showScopes(viewer, player, scopes, 1, back);
+            var scopes = new TreeMap<Scope, List<ProfileChoice>>(SCOPE_ORDER);
+            streams.forEach((scope, profiles) -> scopes.put(scope, profiles.entrySet().stream().map(entry -> {
+                var profile = entry.getKey();
+                var label = selectMode ? scope.name() + " · " + words(profile) : scope.name();
+                return new ProfileChoice(profile, previous ->
+                        browseSnapshots(viewer, player, label, entry.getValue(), 1, previous));
+            }).toList()));
+            showScopes(viewer, player.name(), scopes, selectMode, 1, back, Access.HISTORY);
         });
     }
 
-    private void showScopes(Player viewer, HistoryStore.PlayerEntry player, Map<Scope, Map<String, Set<String>>> scopes,
-                            long page, Runnable back) {
+    private void showScopes(Player viewer, String player, Map<Scope, List<ProfileChoice>> scopes,
+                            boolean selectMode, long page, Runnable back, Access access) {
         var choices = scopes.entrySet().stream().skip(offset(page)).limit(ENTRIES_PER_PAGE + 1).map(entry -> {
             var scope = entry.getKey();
             boolean group = scope.type() == ContainerType.GROUP;
             return new Choice(group ? Material.BOOKSHELF : Material.GRASS_BLOCK, scope.name(),
                     List.of(group ? "World group" : "Individual world"), () -> {
-                        Runnable toScopes = () -> showScopes(viewer, player, scopes, page, back);
+                        Runnable toScopes = () -> showScopes(viewer, player, scopes, selectMode, page, back, access);
                         var profiles = entry.getValue();
-                        if (config.getEnableGamemodeShareHandling()) {
-                            showModes(viewer, player, scope, profiles, 1, toScopes);
+                        if (selectMode) {
+                            showModes(viewer, scope, profiles, 1, toScopes, access);
                         } else {
-                            var streams = new HashSet<String>();
-                            profiles.values().forEach(streams::addAll);
-                            browseSnapshots(viewer, player, scope.name(), streams, 1, toScopes);
+                            profiles.getFirst().open().accept(toScopes);
                         }
                     });
         }).toList();
-        showPage(viewer, player.name() + " · Worlds and groups", "No inventory profiles found for " + player.name() + ".",
-                page, choices, selected -> showScopes(viewer, player, scopes, selected, back), back);
+        showPage(viewer, player + " · Worlds and groups", "No inventory profiles found for " + player + ".",
+                page, choices, selected -> showScopes(viewer, player, scopes, selectMode, selected, back, access), back, access);
     }
 
-    private void showModes(Player viewer, HistoryStore.PlayerEntry player, Scope scope, Map<String, Set<String>> profiles,
-                           long page, Runnable back) {
-        var choices = profiles.entrySet().stream().skip(offset(page)).limit(ENTRIES_PER_PAGE + 1).map(entry -> {
-            String profile = entry.getKey();
-            return new Choice(Material.NAME_TAG, capitalize(words(profile)) + " profile", List.of(), () ->
-                    browseSnapshots(viewer, player, scope.name() + " · " + words(profile), entry.getValue(), 1,
-                            () -> showModes(viewer, player, scope, profiles, page, back)));
-        }).toList();
+    private void showModes(Player viewer, Scope scope, List<ProfileChoice> profiles, long page, Runnable back, Access access) {
+        var choices = profiles.stream().skip(offset(page)).limit(ENTRIES_PER_PAGE + 1).map(profile ->
+                new Choice(Material.NAME_TAG, capitalize(words(profile.name())) + " profile", List.of(),
+                        () -> profile.open().accept(() -> showModes(viewer, scope, profiles, page, back, access)))).toList();
         showPage(viewer, scope.name() + " · Game-mode profiles", "No game-mode profiles found for " + scope.name() + ".",
-                page, choices, selected -> showModes(viewer, player, scope, profiles, selected, back), back);
+                page, choices, selected -> showModes(viewer, scope, profiles, selected, back, access), back, access);
     }
 
     public void browse(Player viewer, UUID target, String name, long page) {
@@ -131,7 +214,7 @@ public final class HistoryMenu {
         var result = streams == null
                 ? store.list(player.id(), ENTRIES_PER_PAGE + 1, offset(page))
                 : store.listInLayouts(player.id(), streams, ENTRIES_PER_PAGE + 1, offset(page));
-        request(viewer, result, rows -> {
+        request(viewer, result, Access.HISTORY, rows -> {
             LongConsumer reload = selected -> browseSnapshots(viewer, player, scope, streams, selected, back);
             var choices = rows.stream().map(entry -> new Choice(Material.WRITTEN_BOOK, "Snapshot #" + entry.id(),
                     captureDetails(entry), () -> preview(viewer, store.find(entry.id())
@@ -143,25 +226,25 @@ public final class HistoryMenu {
                 title = rows.getFirst().name();
             }
             showPage(viewer, "Snapshots · " + title,
-                    "No inventory snapshots found for " + player.name() + " on page " + page + ".", page, choices, reload, back);
+                    "No inventory snapshots found for " + player.name() + " on page " + page + ".", page, choices, reload, back, Access.HISTORY);
         });
     }
 
     private void showPage(Player viewer, String title, String empty, long page, List<Choice> choices,
-                          LongConsumer reload, Runnable back) {
+                          LongConsumer reload, Runnable back, Access access) {
         if (choices.isEmpty()) {
             viewer.sendMessage(empty);
             return;
         }
 
         var actions = new HashMap<Integer, Runnable>();
-        var menu = create(viewer, 36, title, actions);
+        var menu = create(viewer, 36, title, actions, access);
         for (int slot = 0; slot < Math.min(ENTRIES_PER_PAGE, choices.size()); slot++) {
             var choice = choices.get(slot);
             menu.setItem(slot, icon(choice.material(), choice.title(), choice.lore()));
             actions.put(slot, choice.select());
             if (choice.skinOwner() != null) {
-                showSkin(viewer, menu, slot, choice.skinOwner());
+                showSkin(viewer, menu, slot, choice.skinOwner(), access);
             }
         }
         menu.setItem(31, icon(Material.BOOK, "Page " + page, List.of()));
@@ -177,7 +260,7 @@ public final class HistoryMenu {
         viewer.openInventory(menu);
     }
 
-    private void showSkin(Player viewer, Inventory menu, int slot, UUID owner) {
+    private void showSkin(Player viewer, Inventory menu, int slot, UUID owner, Access access) {
         var online = Bukkit.getPlayer(owner);
         if (online != null) {
             var profile = online.getPlayerProfile();
@@ -193,7 +276,7 @@ public final class HistoryMenu {
             if (failure == null && profile != null && owner.equals(profile.getId()) && plugin.isEnabled()) {
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     if (viewer.isOnline() && viewer.getOpenInventory().getTopInventory().getHolder() == menu.getHolder()
-                            && viewer.hasPermission(PERMISSION) && profile.getTextures().getSkin() != null) {
+                            && access.allows(viewer) && profile.getTextures().getSkin() != null) {
                         setSkin(menu, slot, profile);
                     }
                 });
@@ -217,7 +300,7 @@ public final class HistoryMenu {
     }
 
     private void preview(Player viewer, CompletableFuture<Optional<HistoryStore.Snapshot>> result, String missing, Runnable back) {
-        request(viewer, result, snapshot -> {
+        request(viewer, result, Access.HISTORY, snapshot -> {
             if (snapshot.isEmpty()) {
                 viewer.sendMessage(missing);
                 return;
@@ -233,7 +316,7 @@ public final class HistoryMenu {
 
     void showInventory(Player viewer, HistoryStore.Entry entry, HistoryInventory snapshot, Runnable back) {
         var actions = new HashMap<Integer, Runnable>();
-        var menu = create(viewer, 54, "Snapshot #" + entry.id() + " · " + entry.name(), actions);
+        var menu = create(viewer, 54, "Snapshot #" + entry.id() + " · " + entry.name(), actions, Access.HISTORY);
         for (int slot = 0; slot < 36; slot++) {
             // Display storage above the hotbar, as in the player's own inventory.
             menu.setItem(slot, snapshot.copyItem(INVENTORY, (slot + 9) % 36));
@@ -255,7 +338,7 @@ public final class HistoryMenu {
 
     private void showEnderChest(Player viewer, HistoryStore.Entry entry, HistoryInventory snapshot, Runnable back) {
         var actions = new HashMap<Integer, Runnable>();
-        var menu = create(viewer, 36, "Ender chest · #" + entry.id(), actions);
+        var menu = create(viewer, 36, "Ender chest · #" + entry.id(), actions, Access.HISTORY);
         for (int slot = 0; slot < 27; slot++) {
             menu.setItem(slot, snapshot.copyItem(ENDER_CHEST, slot));
         }
@@ -267,18 +350,16 @@ public final class HistoryMenu {
     public void close() {
         requests.clear();
         skins.invalidateAll();
-        if (!history.enabled()) {
-            return;
-        }
         for (var viewer : Bukkit.getOnlinePlayers()) {
-            if (viewer.getOpenInventory().getTopInventory().getHolder() instanceof ReadOnlyInventoryHolder holder
+            var inventory = viewer.getOpenInventory().getTopInventory();
+            if (inventory != null && inventory.getHolder() instanceof ReadOnlyInventoryHolder holder
                     && holder.isInteractive()) {
                 viewer.closeInventory();
             }
         }
     }
 
-    private <T> void request(Player viewer, CompletableFuture<T> result, Consumer<T> display) {
+    private <T> void request(Player viewer, CompletableFuture<T> result, Access access, Consumer<T> display) {
         var viewerId = viewer.getUniqueId();
         var origin = viewer.getOpenInventory();
         var token = new Object();
@@ -288,26 +369,26 @@ public final class HistoryMenu {
                 return;
             }
             Bukkit.getScheduler().runTask(plugin, () -> {
-                if (!requests.remove(viewerId, token) || !viewer.isOnline() || !viewer.hasPermission(PERMISSION)
+                if (!requests.remove(viewerId, token) || !access.allows(viewer)
                         || viewer.getOpenInventory() != origin) {
                     return;
                 }
                 if (failure != null) {
-                    viewer.sendMessage("Could not load inventory history.");
+                    viewer.sendMessage("Could not load " + access.description + ".");
                     return;
                 }
                 try {
                     display.accept(value);
                 } catch (RuntimeException invalid) {
-                    viewer.sendMessage("Could not display inventory history. " + invalid.getMessage());
+                    viewer.sendMessage("Could not display " + access.description + ". " + invalid.getMessage());
                 }
             });
         });
     }
 
-    private static Inventory create(Player viewer, int size, String title, Map<Integer, Runnable> actions) {
+    private static Inventory create(Player viewer, int size, String title, Map<Integer, Runnable> actions, Access access) {
         var holder = new ReadOnlyInventoryHolder((who, slot) -> {
-            if (who == viewer && viewer.hasPermission(PERMISSION)) {
+            if (who == viewer && access.allows(viewer)) {
                 var action = actions.get(slot);
                 if (action != null) {
                     action.run();
@@ -393,6 +474,35 @@ public final class HistoryMenu {
     }
 
     private record Owner(String section, Scope scope, String profile) {
+    }
+
+    private record ProfileChoice(String name, Consumer<Runnable> open) {
+    }
+
+    private enum Access {
+        ADMIN("the admin menu"), HISTORY("inventory history"), CURRENT("current inventory");
+
+        private final String description;
+
+        Access(String description) {
+            this.description = description;
+        }
+
+        boolean allows(Player viewer) {
+            if (!InventoryCommands.sameSession(viewer)) {
+                return false;
+            }
+            return switch (this) {
+                case ADMIN -> hasCurrentPermission(viewer) || viewer.hasPermission(HISTORY_PERMISSION);
+                case HISTORY -> viewer.hasPermission(HISTORY_PERMISSION);
+                case CURRENT -> hasCurrentPermission(viewer);
+            };
+        }
+
+        private static boolean hasCurrentPermission(Player viewer) {
+            return viewer.hasPermission(InventoryCommands.VIEW_PERMISSION)
+                    || viewer.hasPermission(InventoryCommands.MODIFY_PERMISSION);
+        }
     }
 
     private record Choice(Material material, String title, List<String> lore, Runnable select, UUID skinOwner) {

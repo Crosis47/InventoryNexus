@@ -54,6 +54,14 @@ final class InventoryViewListener implements MVInvListener {
         }
         if (holder instanceof ModifiableInventoryHolder editor && event.getClick() == ClickType.LEFT
                 && event.getCursor().isEmpty()) {
+            if (editor.isBackSlot(slot)) {
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (viewer.isOnline() && viewer.getOpenInventory().getTopInventory().getHolder() == editor) {
+                        editor.navigateBack(viewer);
+                    }
+                });
+                return;
+            }
             editor.click(viewer, event.getInventory(), slot, gui);
         }
     }

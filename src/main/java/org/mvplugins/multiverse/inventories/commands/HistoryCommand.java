@@ -12,7 +12,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
-import org.mvplugins.multiverse.inventories.history.HistoryMenu;
+import org.mvplugins.multiverse.inventories.history.InventoryAdminMenu;
 import org.mvplugins.multiverse.inventories.history.HistoryStore;
 import org.mvplugins.multiverse.inventories.history.HistoryTrigger;
 import org.mvplugins.multiverse.inventories.history.InventoryHistory;
@@ -33,16 +33,16 @@ import java.util.regex.Pattern;
 @Service
 final class HistoryCommand extends InventoriesCommand {
 
-    private static final String PERMISSION = "inventorynexus.history";
+    private static final String PERMISSION = InventoryAdminMenu.HISTORY_PERMISSION;
     private static final Pattern RELATIVE_TIME = Pattern.compile("([0-9]+)([smhd])", Pattern.CASE_INSENSITIVE);
 
     private final MultiverseInventories plugin;
     private final InventoryHistory history;
-    private final HistoryMenu menu;
+    private final InventoryAdminMenu menu;
     private final PlayerNamesMapper names;
 
     @Inject
-    HistoryCommand(MultiverseInventories plugin, InventoryHistory history, HistoryMenu menu, PlayerNamesMapper names) {
+    HistoryCommand(MultiverseInventories plugin, InventoryHistory history, InventoryAdminMenu menu, PlayerNamesMapper names) {
         this.plugin = plugin;
         this.history = history;
         this.menu = menu;
@@ -88,7 +88,7 @@ final class HistoryCommand extends InventoriesCommand {
             menu.browse(viewer, target, player, page);
             return;
         }
-        int pageSize = HistoryMenu.ENTRIES_PER_PAGE;
+        int pageSize = InventoryAdminMenu.ENTRIES_PER_PAGE;
         respond(sender, history.store().list(target, pageSize, (page - 1L) * pageSize), entries -> {
             if (entries.isEmpty()) {
                 sender.sendMessage("No inventory snapshots found for " + player + ".");
