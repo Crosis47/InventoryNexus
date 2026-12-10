@@ -4,19 +4,26 @@ import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.GameMode
+import org.bukkit.damage.DamageSource
+import org.bukkit.damage.DamageType
 import org.bukkit.event.EventHandler
 import org.bukkit.event.Listener
+import org.bukkit.event.entity.PlayerDeathEvent
 import org.bukkit.inventory.ItemStack
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
 import org.mvplugins.multiverse.inventories.event.GameModeChangeShareHandlingEvent
+import org.mvplugins.multiverse.inventories.history.HistoryTrigger
+import org.mvplugins.multiverse.inventories.history.RecordingHistory
 import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints
 import org.mvplugins.multiverse.inventories.share.Sharables
 import org.mvplugins.multiverse.inventories.util.PlayerStats
+import org.mvplugins.multiverse.inventories.view.InventoryCommands
 import kotlin.arrayOfNulls
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class GameModeChangeTest : TestWithMockBukkit() {
@@ -29,6 +36,15 @@ class GameModeChangeTest : TestWithMockBukkit() {
     fun `mode veto leaves the carried inventory owned by the previous mode`() {
         val player = server.addPlayer("ModeVeto")
         val checkpoints = serviceLocator.getService(PlayerInventoryCheckpoints::class.java)
+        val creative = ItemStack.of(Material.HOPPER, 2)
+        player.gameMode = GameMode.CREATIVE
+        player.inventory.setItem(0, creative)
+        player.gameMode = GameMode.SURVIVAL
+
+        val history = RecordingHistory(serviceLocator)
+        val viewer = server.addPlayer("Restorer")
+        viewer.addAttachment(multiverseInventories, "inventorynexus.history", true)
+        viewer.addAttachment(multiverseInventories, InventoryCommands.MODIFY_PERMISSION, true)
         var veto = true
         server.pluginManager.registerEvents(object : Listener {
             @EventHandler
@@ -42,13 +58,63 @@ class GameModeChangeTest : TestWithMockBukkit() {
         assertEquals(GameMode.CREATIVE, player.gameMode)
         assertEquals(GameMode.SURVIVAL, checkpoints.savedOwner(player).orElseThrow().mode())
         assertEquals(diamond, player.inventory.getItem(0))
+        val carried = history.capture(player)
+        assertEquals("SURVIVAL", carried.entry().mode())
+        assertEquals(diamond, history.item(carried))
+        assertEquals(listOf("No inventory differences."), history.history.compareToCurrent(carried, player))
+        assertEquals("SURVIVAL", history.history.compareWithCurrent(carried, player).mode())
+
+        player.inventory.setItem(0, diamond.asQuantity(5))
+        server.pluginManager.callEvent(PlayerDeathEvent(player, DamageSource.builder(DamageType.GENERIC).build(),
+            mutableListOf(), 0, null, false))
+        val death = history.latest(player, HistoryTrigger.DEATH)
+        assertEquals("SURVIVAL", death.entry().mode())
+        assertEquals(carried.entry().owners(), death.entry().owners())
+        assertEquals(diamond.asQuantity(5), history.item(death))
+
+        player.gameMode = GameMode.SPECTATOR
+        assertTrue(history.history.capture(player, HistoryTrigger.MANUAL).join().isEmpty)
+        assertFailsWith<IllegalArgumentException> { history.history.compareToCurrent(carried, player) }
 
         veto = false
-        player.gameMode = GameMode.ADVENTURE
-        assertEquals(GameMode.ADVENTURE, checkpoints.savedOwner(player).orElseThrow().mode())
-        assertTrue(player.inventory.getItem(0)?.isEmpty != false)
+        player.inventory.setItem(0, diamond.asQuantity(6))
+        player.gameMode = GameMode.CREATIVE
+        val departed = history.latest(player, HistoryTrigger.GAME_MODE_CHANGE)
+        assertEquals("SURVIVAL", departed.entry().mode())
+        assertEquals(carried.entry().owners(), departed.entry().owners())
+        assertEquals(diamond.asQuantity(6), history.item(departed))
+        assertEquals(GameMode.CREATIVE, checkpoints.savedOwner(player).orElseThrow().mode())
+        assertEquals(creative, player.inventory.getItem(0))
+        val arrived = history.capture(player, HistoryTrigger.ADMIN_EDIT)
+        assertEquals("CREATIVE", arrived.entry().mode())
+        assertEquals(creative, history.item(arrived))
+        assertFailsWith<IllegalArgumentException> { history.history.compareToCurrent(carried, player) }
+        history.assertDestinationRestoreRefused(viewer, carried)
         player.gameMode = GameMode.SURVIVAL
-        assertEquals(diamond, player.inventory.getItem(0))
+        assertEquals(diamond.asQuantity(6), player.inventory.getItem(0))
+    }
+
+    @Test
+    fun `history skips a fully bypassed mode until a profile is loaded`() {
+        inventoriesConfig.setEnableBypassPermissions(true).get()
+        val player = server.addPlayer("ModeBypass")
+        val history = RecordingHistory(serviceLocator)
+        val item = ItemStack.of(Material.DIAMOND)
+        player.inventory.setItem(0, item)
+        val source = history.capture(player)
+        val bypass = player.addAttachment(multiverseInventories, "inventorynexus.bypass.gamemode.creative", true)
+
+        player.gameMode = GameMode.CREATIVE
+        assertEquals(GameMode.CREATIVE, player.gameMode)
+        assertEquals(item, player.inventory.getItem(0))
+        bypass.remove()
+        assertTrue(history.history.capture(player, HistoryTrigger.MANUAL).join().isEmpty)
+        assertFailsWith<IllegalArgumentException> { history.history.compareToCurrent(source, player) }
+
+        player.gameMode = GameMode.ADVENTURE
+        val recovered = history.capture(player, HistoryTrigger.SHUTDOWN)
+        assertEquals("ADVENTURE", recovered.entry().mode())
+        assertEquals(listOf("No inventory differences."), history.history.compareToCurrent(recovered, player))
     }
 
     @BeforeTest

@@ -136,8 +136,12 @@ public final class ProfileOwnership {
         }
 
         public Map<Sharable<?>, List<ProfileKey>> owners(Player player, String world, GameMode mode, boolean writing) {
+            return owners(player, world, settings.type(mode), writing);
+        }
+
+        public Map<Sharable<?>, List<ProfileKey>> owners(Player player, String world, ProfileType type, boolean writing) {
             var owners = new LinkedHashMap<Sharable<?>, List<ProfileKey>>();
-            for (var profile : profiles(player, world, settings.type(mode), writing)) {
+            for (var profile : profiles(player, world, type, writing)) {
                 profile.getShares().forEach(share -> owners.computeIfAbsent(share, ignored -> new ArrayList<>())
                         .add(profile.getProfileKey()));
             }

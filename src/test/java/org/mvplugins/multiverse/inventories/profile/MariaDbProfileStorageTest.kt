@@ -1,6 +1,7 @@
 package org.mvplugins.multiverse.inventories.profile
 
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
+import net.minecraft.world.level.storage.LevelResource
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.attribute.Attribute
@@ -33,6 +34,7 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileType
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes.CREATIVE
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes.SURVIVAL
 import org.mvplugins.multiverse.inventories.share.Sharables
+import java.io.IOException
 import java.sql.DriverManager
 import java.sql.Types
 import java.nio.file.Files
@@ -515,6 +517,12 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         click(15)
         assertFalse(storage.isSeasonalResetScheduled())
         assertEquals(Material.RED_STAINED_GLASS_PANE, admin.openInventory.topInventory.getItem(11)?.type)
+        fun lore(slot: Int) = assertNotNull(admin.openInventory.topInventory.getItem(slot)?.lore())
+            .joinToString(" ") { PlainTextComponentSerializer.plainText().serialize(it) }
+        assertContains(lore(11), "Stop the server")
+        assertContains(lore(11), "matching copies of Minecraft player data, InventoryNexus plugin data")
+        assertContains(lore(11), "coordinated external backup")
+        assertContains(lore(13), "Automatic ZIP: InventoryNexus tables, markers and pending writes")
         click(15)
         assertEquals(Material.BOOK, admin.openInventory.topInventory.getItem(11)?.type)
         click(11)
@@ -581,21 +589,49 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         assertEquals(13.0, data.getPlayerProfile(scope.forProfileType(SURVIVAL)).join().get(Sharables.HEALTH))
         val installation = Files.readString(multiverseInventories.dataFolder.toPath().resolve("mariadb-active.id")).trim()
         val stopped = stopAndCaptureData()
+        val requestId = stopped.getValue("mariadb-seasonal-reset.pending").decodeToString().lines()[1]
         val offlineProgress = "${second.playerUUID}.json"
+        val progress = """{"minecraft:story/mine_stone":{"done":true}}"""
+        fun nativeFixture(root: Path) {
+            for (parent in listOf(root, root.resolve("players"))) {
+                val advancements = Files.createDirectories(parent.resolve("advancements"))
+                Files.writeString(advancements.resolve(offlineProgress), progress)
+            }
+            val stats = Files.createDirectories(root.resolve("players/stats"))
+            Files.writeString(stats.resolve(offlineProgress), "{}")
+        }
+        val tables = listOf("profiles", "global_profiles", "player_names", "history_snapshots", "history_payloads", "unrelated")
+        fun rows() = sql().use { conn -> tables.associateWith { conn.rows("SELECT * FROM $prefix$it") } }
+        val previousRows = rows()
         lateinit var worldRoot: Path
-        startMariaDb(historyEnabled = true) { folder ->
+        lateinit var conflict: Path
+        startMariaDb(historyEnabled = true, expectSuccess = false, serverFactory = ::AdvancementServerMock) { folder ->
             restoreData(folder, stopped)
             val oldJournal = DatabaseJournal(folder.resolve("mariadb-journal").resolve(installation))
             oldJournal.append(DatabaseState.Edit.names(mapOf(first.playerUUID to first.playerName)))
-            worldRoot = server.addSimpleWorld("world").worldFolder.toPath()
-            for (parent in listOf(worldRoot, worldRoot.resolve("players"))) {
-                val advancements = Files.createDirectories(parent.resolve("advancements"))
-                Files.writeString(advancements.resolve(offlineProgress), """{"minecraft:story/mine_stone":{"done":true}}""")
-            }
-            val stats = Files.createDirectories(worldRoot.resolve("players/stats"))
-            Files.writeString(stats.resolve(offlineProgress), "{}")
+            worldRoot = (server as AdvancementServerMock).root
+            nativeFixture(worldRoot)
+            conflict = Files.createDirectory(worldRoot.resolve("advancements-before-seasonal-reset-$requestId"))
+        }
+        val failedFolder = multiverseInventories.dataFolder.toPath()
+        assertEquals(previousRows, rows())
+        assertContentEquals(stopped.getValue("mariadb-seasonal-reset.pending"),
+            Files.readAllBytes(failedFolder.resolve("mariadb-seasonal-reset.pending")))
+        assertFalse(Files.exists(failedFolder.resolve("mariadb-seasonal-generation.id")))
+        assertEquals(progress, Files.readString(worldRoot.resolve("players/advancements").resolve(offlineProgress)))
+        assertEquals(progress, Files.readString(worldRoot.resolve("advancements").resolve(offlineProgress)))
+        val verifiedArchive = Files.readAllBytes(onlyBackup(failedFolder))
+        Files.delete(conflict)
+        val retry = stopAndCaptureData()
+        startMariaDb(historyEnabled = true, serverFactory = ::AdvancementServerMock) { folder ->
+            restoreData(folder, retry)
+            server.addSimpleWorld("secondary")
+            server.addSimpleWorld("world")
+            worldRoot = (server as AdvancementServerMock).root
+            nativeFixture(worldRoot)
         }
         val folder = multiverseInventories.dataFolder.toPath()
+        assertContentEquals(verifiedArchive, Files.readAllBytes(onlyBackup(folder)))
         assertFalse(Files.exists(folder.resolve("mariadb-seasonal-reset.pending")))
         ZipFile(onlyBackup(folder).toFile()).use { zip ->
             assertNotNull(zip.getEntry("journal/00000000000000000001.pending"))
@@ -614,6 +650,7 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
             conn.query("SELECT id FROM ${prefix}unrelated") { assertEquals(7, it.getInt(1)) }
         }
         val generation = multiverseInventories.storageRuntime.resetGeneration().orElseThrow()
+        assertEquals(requestId, generation.toString())
         for (parent in listOf(worldRoot, worldRoot.resolve("players"))) {
             assertFalse(Files.exists(parent.resolve("advancements").resolve(offlineProgress)))
             val backup = parent.resolve("advancements-before-seasonal-reset-$generation")
@@ -621,6 +658,9 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
             Files.createDirectories(parent.resolve("advancements"))
         }
         SeasonalAdvancements.archive(worldRoot, generation) { error("A retry moved an already archived directory") }
+        assertFailsWith<IOException> {
+            SeasonalAdvancements.archive(worldRoot.resolve("missing-world"), generation) { error("Unverified root was archived") }
+        }
         assertTrue(Files.exists(worldRoot.resolve("players/stats").resolve(offlineProgress)))
         val world = server.getWorld("world")!!
         val groups = serviceLocator.getService(WorldGroupManager::class.java)
@@ -664,6 +704,65 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
     }
 
     @Test
+    fun `unverified main world blocks Clear before SQL changes and a known empty world can retry`() {
+        startMariaDb()
+        val scope = ProfileScope.of(WORLD, "world", first)
+        val data = serviceLocator.getService(ProfileDataSource::class.java).forBulkEdit()
+        data.updatePlayerProfile(PlayerProfile.newProfile(scope.forProfileType(SURVIVAL)).apply {
+            set(Sharables.HEALTH, 13.0)
+        }).join()
+        val prefix = settings.tablePrefix()
+        sql().use {
+            it.execute("CREATE TABLE ${prefix}unrelated (id INT PRIMARY KEY)")
+            it.execute("INSERT INTO ${prefix}unrelated VALUES (7)")
+        }
+        val tables = listOf("profiles", "global_profiles", "player_names", "unrelated")
+        fun rows() = sql().use { conn -> tables.associateWith { conn.rows("SELECT * FROM $prefix$it") } }
+        val previousRows = rows()
+        val requestFile = "mariadb-seasonal-reset.pending"
+        val generationFile = "mariadb-seasonal-generation.id"
+        multiverseInventories.storageRuntime.scheduleSeasonalReset(true)
+        val stopped = stopAndCaptureData()
+        val request = stopped.getValue(requestFile)
+        lateinit var decoy: Path
+        val startupErrors = mutableListOf<Throwable>()
+        startMariaDb(expectSuccess = false) { folder ->
+            restoreData(folder, stopped)
+            val root = server.addSimpleWorld("secondary").worldFolder.toPath()
+            decoy = Files.createDirectories(root.resolve("advancements")).resolve("offline.json")
+            Files.writeString(decoy, "{}")
+            multiverseInventories.logger.addHandler(object : Handler() {
+                override fun publish(record: LogRecord) { record.thrown?.let(startupErrors::add) }
+                override fun flush() {}
+                override fun close() {}
+            })
+        }
+        val folder = multiverseInventories.dataFolder.toPath()
+        assertTrue(startupErrors.any { error ->
+            generateSequence(error) { it.cause }.any { it.message.orEmpty().contains("Check the configured world path") }
+        })
+        assertEquals(previousRows, rows())
+        assertContentEquals(request, Files.readAllBytes(folder.resolve(requestFile)))
+        assertFalse(Files.exists(folder.resolve(generationFile)))
+        assertFalse(Files.exists(folder.resolve("mariadb-backups")))
+        assertEquals("{}", Files.readString(decoy))
+        assertFalse(server.addPlayer("ResetBlocked").isOnline)
+
+        val retry = stopAndCaptureData()
+        lateinit var root: Path
+        startMariaDb(serverFactory = ::AdvancementServerMock) {
+            restoreData(it, retry)
+            root = Files.createDirectory((server as AdvancementServerMock).root)
+        }
+        val applied = multiverseInventories.dataFolder.toPath()
+        assertFalse(Files.exists(applied.resolve(requestFile)))
+        assertEquals(request.decodeToString().lines().take(2), Files.readAllLines(applied.resolve(generationFile)))
+        assertEquals(previousRows.getValue("unrelated"), rows().getValue("unrelated"))
+        assertTrue(rows().getValue("profiles").isEmpty())
+        Files.list(root).use { assertEquals(0L, it.count()) }
+    }
+
+    @Test
     fun `seasonal reset resumes after deletes commit before generation publication`() = assertResetRecovery(false)
 
     @Test
@@ -687,7 +786,7 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
             conn.execute("INSERT INTO ${prefix}unrelated VALUES (7)")
             tables.associateWith { conn.rows("SELECT * FROM $prefix$it") }
         }
-        multiverseInventories.storageRuntime.scheduleSeasonalReset()
+        multiverseInventories.storageRuntime.scheduleSeasonalReset(true)
         val requestFile = "mariadb-seasonal-reset.pending"
         val generationFile = "mariadb-seasonal-generation.id"
         val stopped = stopAndCaptureData()
@@ -698,8 +797,9 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         val oldJournal = journalRoot.resolve(previous.toString())
         val oldEdit = DatabaseState.Edit.names(mapOf(second.playerUUID to second.playerName))
         lateinit var pending: Path
-        startMariaDb(historyEnabled = true, expectSuccess = false) { folder ->
+        startMariaDb(historyEnabled = true, expectSuccess = false, serverFactory = ::AdvancementServerMock) { folder ->
             restoreData(folder, stopped)
+            Files.createDirectory((server as AdvancementServerMock).root)
             val marker = folder.resolve(generationFile)
             Files.writeString(marker, oldMarker)
             pending = DatabaseJournal(folder.resolve(oldJournal)).append(oldEdit)
@@ -722,9 +822,10 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         val interrupted = multiverseInventories.dataFolder.toPath()
         val marker = interrupted.resolve(generationFile)
         val requestBytes = stopped.getValue(requestFile)
+        val publishedBytes = "$installation\n$request\n".encodeToByteArray()
         assertContentEquals(requestBytes, Files.readAllBytes(interrupted.resolve(requestFile)))
         if (interruptAfterPublication) {
-            assertContentEquals(requestBytes, Files.readAllBytes(marker))
+            assertContentEquals(publishedBytes, Files.readAllBytes(marker))
         } else {
             Files.delete(marker.resolve("block-publication"))
             Files.delete(marker)
@@ -754,11 +855,15 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         }
         repeat(2) {
             val restart = stopAndCaptureData()
-            startMariaDb(historyEnabled = true) { restoreData(it, restart) }
+            startMariaDb(historyEnabled = true,
+                serverFactory = if (!interruptAfterPublication && it == 0) ::AdvancementServerMock else ::MVServerMock) { folder ->
+                restoreData(folder, restart)
+                (server as? AdvancementServerMock)?.let { Files.createDirectory(it.root) }
+            }
             val folder = multiverseInventories.dataFolder.toPath()
             assertEquals(UUID.fromString(request), multiverseInventories.storageRuntime.resetGeneration().orElseThrow())
             assertFalse(Files.exists(folder.resolve(requestFile)))
-            assertContentEquals(requestBytes, Files.readAllBytes(folder.resolve(generationFile)))
+            assertContentEquals(publishedBytes, Files.readAllBytes(folder.resolve(generationFile)))
             assertEquals(archive.fileName, onlyBackup(folder).fileName)
             assertContentEquals(originalArchive, Files.readAllBytes(onlyBackup(folder)))
             assertContentEquals(oldPending, Files.readAllBytes(folder.resolve(oldJournal).resolve(pendingName)))
@@ -1043,11 +1148,12 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         legacySetup: Boolean = false,
         connection: MariaDbStorageSettings = settings,
         expectSuccess: Boolean = true,
+        serverFactory: () -> MVServerMock = ::MVServerMock,
         prepare: (Path) -> Unit = {},
     ) {
         val config = YamlConfiguration.loadConfiguration(multiverseInventories.dataFolder.resolve(InventoriesConfig.CONFIG_FILENAME))
         MockBukkit.unmock()
-        server = MockBukkit.mock(MVServerMock())
+        server = MockBukkit.mock(serverFactory())
         multiverseInventories = server.pluginManager.loadPlugin(MultiverseInventories::class.java) as MultiverseInventories
         val folder = multiverseInventories.dataFolder.toPath()
         Files.createDirectories(folder)
@@ -1104,7 +1210,23 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         val prompt = Regex("Run /inventorynexus confirm (\\d+) within 30 seconds\\.")
         val output = generateSequence { admin.nextComponentMessage() }
             .map(PlainTextComponentSerializer.plainText()::serialize).toList()
+        assertTrue(output.any { "matching copies of Minecraft player data, InventoryNexus plugin data" in it })
+        assertTrue(output.any { "automatic ZIP covers InventoryNexus tables, markers and pending writes only" in it })
         return assertNotNull(output.firstNotNullOfOrNull(prompt::matchEntire), output.toString()).groupValues[1]
+    }
+
+    class AdvancementServerMock : MVServerMock() {
+        val root: Path get() = worldContainer.toPath().resolve("world")
+
+        // ACF looks for the command map method on the concrete server class.
+        override fun getCommandMap() = super.getCommandMap()
+
+        fun getServer() = this
+
+        fun getWorldPath(resource: LevelResource): Path {
+            require(resource == LevelResource.ROOT)
+            return root
+        }
     }
 
     @Test

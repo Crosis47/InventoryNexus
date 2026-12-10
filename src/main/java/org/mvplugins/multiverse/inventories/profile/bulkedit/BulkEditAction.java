@@ -111,8 +111,7 @@ public sealed abstract class BulkEditAction<K> permits GlobalProfileClearAction,
         var shares = new LinkedHashMap<ProfileKey, Shares>();
         owners.forEach((share, owner) -> shares.computeIfAbsent(owner, ignored -> Sharables.noneOf()).add(share));
         var routes = shares.entrySet().stream().map(entry -> new PersistingProfile(entry.getValue(), entry.getKey())).toList();
-        var audit = locator.getService(InventoryHistory.class).capture(player, active.world(),
-                ownership.policy().settings().type(active.mode()), active.mode().name(), HistoryTrigger.ADMIN_EDIT);
+        var audit = locator.getService(InventoryHistory.class).capture(player, HistoryTrigger.ADMIN_EDIT);
         try {
             return ReadOnlyShareHandler.refreshBulkEdit(inventories, player, routes,
                     () -> Bukkit.isPrimaryThread() && !runner.isClosed() && Bukkit.getPlayer(id) == player && player.isOnline()

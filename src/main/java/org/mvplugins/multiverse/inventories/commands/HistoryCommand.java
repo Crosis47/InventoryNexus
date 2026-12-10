@@ -220,9 +220,9 @@ final class HistoryCommand extends InventoriesCommand {
             return;
         }
         var before = snapshot.get();
-        var differences = history.compareToCurrent(before, live);
-        displayComparison(sender, before.entry(), "live inventory in " + live.getWorld().getName()
-                + "  " + live.getGameMode().name().toLowerCase(Locale.ROOT), differences);
+        var current = history.compareWithCurrent(before, live);
+        displayComparison(sender, before.entry(), "live inventory for " + current.world()
+                + "  " + current.mode().toLowerCase(Locale.ROOT), current.changes());
     }
 
     private static void displayComparison(CommandSender sender, HistoryStore.Entry from, String to, List<String> changes) {

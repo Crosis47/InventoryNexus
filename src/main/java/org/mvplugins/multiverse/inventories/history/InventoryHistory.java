@@ -8,7 +8,10 @@ import org.bukkit.entity.Player;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
-import org.mvplugins.multiverse.inventories.handleshare.ReadOnlyShareHandler;
+import org.mvplugins.multiverse.inventories.handleshare.PlayerShareHandlingState;
+import org.mvplugins.multiverse.inventories.handleshare.ProfileOwnership;
+import org.mvplugins.multiverse.inventories.handleshare.SavedInventoryOwners;
+import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
@@ -21,11 +24,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 @Service
 public final class InventoryHistory {
@@ -34,6 +39,9 @@ public final class InventoryHistory {
 
     private final MultiverseInventories plugin;
     private final InventoriesConfig config;
+    private final PlayerInventoryCheckpoints checkpoints;
+    private final ProfileOwnership ownership;
+    private final PlayerShareHandlingState sharing;
     private final Map<UUID, LastCapture> recent = new ConcurrentHashMap<>();
     private final Map<UUID, Due> players = new HashMap<>();
     private final PriorityQueue<Due> due = new PriorityQueue<>(Comparator.comparingLong(Due::tick));
@@ -48,9 +56,13 @@ public final class InventoryHistory {
     private volatile boolean cleanupRemaining;
 
     @Inject
-    InventoryHistory(MultiverseInventories plugin, InventoriesConfig config) {
+    InventoryHistory(MultiverseInventories plugin, InventoriesConfig config, PlayerInventoryCheckpoints checkpoints,
+                     ProfileOwnership ownership, PlayerShareHandlingState sharing) {
         this.plugin = plugin;
         this.config = config;
+        this.checkpoints = checkpoints;
+        this.ownership = ownership;
+        this.sharing = sharing;
     }
 
     public void start() {
@@ -82,25 +94,36 @@ public final class InventoryHistory {
     }
 
     public CompletableFuture<OptionalLong> capture(Player player, HistoryTrigger trigger) {
-        if (!enabled()) {
-            return CompletableFuture.completedFuture(OptionalLong.empty());
-        }
-        return capture(player, player.getWorld().getName(), ProfileTypes.forPlayer(player), player.getGameMode().name(), trigger);
+        return capture(player, trigger, () -> activeContext(player));
     }
 
     public CompletableFuture<OptionalLong> capture(Player player, String world, ProfileType type, String mode, HistoryTrigger trigger) {
-        if (!enabled() || !settings.triggers().contains(trigger) || isSpectator(mode) || ProfileTypes.SPECTATOR.equals(type)) {
+        return capture(player, trigger, () -> {
+            var outgoing = new CaptureContext(world, type, mode);
+            // Outgoing captures may run after Bukkit has already moved the player.
+            return isSpectator(mode) || ProfileTypes.SPECTATOR.equals(type) ? null : outgoing;
+        });
+    }
+
+    private CompletableFuture<OptionalLong> capture(Player player, HistoryTrigger trigger,
+                                                     Supplier<CaptureContext> context) {
+        if (!enabled() || !settings.triggers().contains(trigger)) {
             return CompletableFuture.completedFuture(OptionalLong.empty());
         }
         try {
             if (!Bukkit.isPrimaryThread()) {
                 throw new IllegalStateException("Live inventory history must be captured on the server thread");
             }
-            var owners = owners(player, world, type);
+            var sampled = context.get();
+            if (sampled == null) {
+                return CompletableFuture.completedFuture(OptionalLong.empty());
+            }
+            var owners = owners(player, sampled);
             if (owners.isEmpty()) {
                 return CompletableFuture.completedFuture(OptionalLong.empty());
             }
-            return saveCapture(player, world, mode, ownershipLayout(owners), HistoryInventory.capture(player, owners.keySet()), trigger);
+            return saveCapture(player, sampled.world(), sampled.mode(), ownershipLayout(owners),
+                    HistoryInventory.capture(player, owners.keySet()), trigger);
         } catch (RuntimeException failure) {
             reportFailure("capture an inventory snapshot", failure);
             return CompletableFuture.failedFuture(failure);
@@ -165,9 +188,24 @@ public final class InventoryHistory {
     }
 
     public List<String> compareToCurrent(HistoryStore.Snapshot from, Player player) {
-        var owners = owners(player, player.getWorld().getName(), ProfileTypes.forPlayer(player));
+        return compareWithCurrent(from, player).changes();
+    }
+
+    public CurrentComparison compareWithCurrent(HistoryStore.Snapshot from, Player player) {
+        var active = activeContext(player);
+        if (active == null) {
+            throw new IllegalArgumentException("Spectator inventories cannot be compared.");
+        }
+        var owners = owners(player, active);
+        if (owners.isEmpty()) {
+            throw new IllegalArgumentException("There is no attributable current inventory to compare.");
+        }
         requireMatchingProfiles(from.entry(), player.getUniqueId(), ownershipLayout(owners));
-        return decode(from).compareTo(HistoryInventory.capture(player, owners.keySet()));
+        var changes = decode(from).compareTo(HistoryInventory.capture(player, owners.keySet()));
+        return new CurrentComparison(active.world(), active.mode(), changes);
+    }
+
+    public record CurrentComparison(String world, String mode, List<String> changes) {
     }
 
     private static void requireMatchingProfiles(HistoryStore.Entry from, UUID player, String owners) {
@@ -180,16 +218,34 @@ public final class InventoryHistory {
         return HistoryInventory.decode(snapshot.formatVersion(), snapshot.payload());
     }
 
-    private Map<HistoryInventory.Section, List<List<String>>> owners(Player player, String world, ProfileType type) {
-        var profiles = ReadOnlyShareHandler.owners(plugin, player, world, type);
+    private CaptureContext activeContext(Player player) {
+        var active = checkpoints.activeOwner(player);
+        if (player.getGameMode() == GameMode.SPECTATOR || active.mode() == GameMode.SPECTATOR) {
+            return null;
+        }
+        return new CaptureContext(active.world(), ownership.policy().settings().type(active.mode()), active.mode().name());
+    }
+
+    Map<HistoryInventory.Section, List<List<String>>> currentOwners(Player player) {
+        var context = activeContext(player);
+        return context == null ? Map.of() : owners(player, context);
+    }
+
+    private Map<HistoryInventory.Section, List<List<String>>> owners(Player player, CaptureContext context) {
+        var policy = ownership.policy();
+        var saved = checkpoints.savedOwner(player).filter(owner -> owner.world().equals(context.world())
+                && owner.mode().name().equalsIgnoreCase(context.mode())
+                && policy.settings().type(owner.mode()).equals(context.type()));
+        var profiles = saved.flatMap(ignored -> checkpoints.savedInventoryOwners(player))
+                .map(SavedInventoryOwners::reads)
+                .orElseGet(() -> policy.owners(player, context.world(), context.type(), false));
+        Set<String> uncertain = saved.isPresent() ? checkpoints.uncertainHistoryShares(player) : Set.of();
         Map<HistoryInventory.Section, List<List<String>>> owners = new TreeMap<>();
         for (var section : HistoryInventory.Section.values()) {
-            var scopes = profiles.stream()
-                    .filter(profile -> profile.getShares().contains(section.share()))
-                    .map(profile -> ownerIdentity(profile.getProfileKey()))
-                    .distinct().sorted(Comparator.comparing(JSONValue::toJSONString)).toList();
-            if (!scopes.isEmpty()) {
-                owners.put(section, scopes);
+            var share = section.share();
+            var routes = profiles.getOrDefault(share, List.of()).stream().distinct().toList();
+            if (!sharing.isHandlingSharable(player, share) && !uncertain.contains(share.getNames()[0]) && routes.size() == 1) {
+                owners.put(section, List.of(ownerIdentity(routes.getFirst())));
             }
         }
         return owners;
@@ -265,5 +321,8 @@ public final class InventoryHistory {
     }
 
     private record Due(Player player, long tick) {
+    }
+
+    private record CaptureContext(String world, ProfileType type, String mode) {
     }
 }

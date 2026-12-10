@@ -40,6 +40,7 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
     protected final InventoryHistory history;
     protected final ProfileContainerStore worldProfileContainerStore;
     private final PlayerShareHandlingState playerShareHandlingState;
+    private List<PersistingProfile> appliedReads = List.of();
 
     ShareHandler(MultiverseInventories inventories, Player player) {
         this(inventories, player, false);
@@ -76,6 +77,23 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
         } finally {
             playerShareHandlingState.endTransition(player);
         }
+    }
+
+    /** Commits history ownership only after the destination inventory was applied successfully. */
+    public ShareTransitionOutcome handleProfileSwitch(PlayerInventoryCheckpoints.Owner source,
+                                                      PlayerInventoryCheckpoints.Owner destination) {
+        return handleProfileSwitch(source, destination, true);
+    }
+
+    protected ShareTransitionOutcome handleProfileSwitch(PlayerInventoryCheckpoints.Owner source,
+                                                          PlayerInventoryCheckpoints.Owner destination,
+                                                          boolean commitUnchanged) {
+        var outcome = handleSharingWithOutcome().join();
+        if (outcome == ShareTransitionOutcome.APPLIED || (commitUnchanged && outcome == ShareTransitionOutcome.UNCHANGED)) {
+            inventories.getServiceLocator().getService(PlayerInventoryCheckpoints.class)
+                    .recordHistoryHandoff(player, source, destination, appliedReads);
+        }
+        return outcome;
     }
 
     private CompletableFuture<ShareTransitionOutcome> transfer() {
@@ -125,6 +143,7 @@ sealed abstract class ShareHandler permits GameModeShareHandler, ReadOnlyShareHa
                 checkpoint.join();
             }
             updatePlayer(reads, incoming.stream().map(CompletableFuture::join).toList());
+            appliedReads = reads;
             return CompletableFuture.completedFuture(ShareTransitionOutcome.APPLIED);
         } catch (RuntimeException error) {
             throw new ProfileLoadException(player.getName(), error);

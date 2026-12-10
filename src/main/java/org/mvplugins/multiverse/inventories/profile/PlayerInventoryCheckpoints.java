@@ -9,15 +9,20 @@ import org.bukkit.persistence.PersistentDataType;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig;
+import org.mvplugins.multiverse.inventories.handleshare.PersistingProfile;
 import org.mvplugins.multiverse.inventories.handleshare.ProfileOwnership;
 import org.mvplugins.multiverse.inventories.handleshare.SavedInventoryOwners;
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
+import org.mvplugins.multiverse.inventories.share.Sharable;
 
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -36,6 +41,7 @@ public final class PlayerInventoryCheckpoints {
     private final NamespacedKey worldKey;
     private final NamespacedKey modeKey;
     private final NamespacedKey routesKey;
+    private final NamespacedKey uncertainHistorySharesKey;
     private final NamespacedKey seasonalGenerationKey;
     private final ProfileOwnership ownership;
     private final Map<UUID, Checkpoint> online = new HashMap<>();
@@ -53,6 +59,7 @@ public final class PlayerInventoryCheckpoints {
         worldKey = new NamespacedKey(plugin, "inventory-world");
         modeKey = new NamespacedKey(plugin, "inventory-game-mode");
         routesKey = new NamespacedKey(plugin, "inventory-owner-routes");
+        uncertainHistorySharesKey = new NamespacedKey(plugin, "inventory-history-uncertain-shares");
         seasonalGenerationKey = new NamespacedKey(plugin, "inventory-seasonal-generation");
     }
 
@@ -96,6 +103,37 @@ public final class PlayerInventoryCheckpoints {
     public Optional<SavedInventoryOwners> savedInventoryOwners(Player player) {
         return Optional.ofNullable(player.getPersistentDataContainer().get(routesKey, PersistentDataType.LIST.strings()))
                 .map(routes -> SavedInventoryOwners.decode(routes, player));
+    }
+
+    public Set<String> uncertainHistoryShares(Player player) {
+        var names = player.getPersistentDataContainer().get(uncertainHistorySharesKey, PersistentDataType.LIST.strings());
+        return names == null ? Set.of() : Set.copyOf(names);
+    }
+
+    /** Keeps history from attributing shares that a completed handoff did not establish. */
+    public void recordHistoryHandoff(Player player, Owner source, Owner destination, List<PersistingProfile> reads) {
+        var policy = ownership.policy();
+        var previous = savedOwner(player).filter(source::equals).flatMap(ignored -> savedInventoryOwners(player))
+                .map(SavedInventoryOwners::reads)
+                .orElseGet(() -> policy.owners(player, source.world(), source.mode(), false));
+        var expected = policy.owners(player, destination.world(), destination.mode(), false);
+        var loaded = new HashMap<Sharable<?>, ProfileKey>();
+        reads.forEach(route -> route.getShares().forEach(share -> loaded.put(share, route.getProfileKey())));
+        var alreadyUncertain = uncertainHistoryShares(player);
+        var uncertain = SavedInventoryOwners.INVENTORY.stream().filter(share -> {
+            var next = expected.getOrDefault(share, List.of()).stream().distinct().toList();
+            if (loaded.containsKey(share)) {
+                return !next.equals(List.of(loaded.get(share)));
+            }
+            return alreadyUncertain.contains(share.getNames()[0])
+                    || !next.equals(previous.getOrDefault(share, List.of()).stream().distinct().toList());
+        }).map(share -> share.getNames()[0]).toList();
+        var data = player.getPersistentDataContainer();
+        if (uncertain.isEmpty()) {
+            data.remove(uncertainHistorySharesKey);
+        } else {
+            data.set(uncertainHistorySharesKey, PersistentDataType.LIST.strings(), uncertain);
+        }
     }
 
     /** Tracks the live source after a veto without writing destination metadata. */

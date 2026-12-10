@@ -8,6 +8,7 @@ import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.profile.InventoryProfileChange;
+import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints;
 import org.mvplugins.multiverse.inventories.util.PlayerStats;
 import org.mvplugins.multiverse.inventories.view.InventoryCommands;
 import org.mvplugins.multiverse.inventories.view.InventoryDataProvider;
@@ -22,6 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 import static org.mvplugins.multiverse.inventories.history.HistoryInventory.Section.ARMOR;
 import static org.mvplugins.multiverse.inventories.history.HistoryInventory.Section.INVENTORY;
@@ -34,12 +36,14 @@ final class SnapshotRestore {
 
     private final InventoryHistory history;
     private final InventoryDataProvider data;
+    private final PlayerInventoryCheckpoints checkpoints;
     private final Set<UUID> pending = ConcurrentHashMap.newKeySet();
 
     @Inject
-    SnapshotRestore(InventoryHistory history, InventoryDataProvider data) {
+    SnapshotRestore(InventoryHistory history, InventoryDataProvider data, PlayerInventoryCheckpoints checkpoints) {
         this.history = history;
         this.data = data;
+        this.checkpoints = checkpoints;
     }
 
     static boolean allowed(Player viewer) {
@@ -47,8 +51,13 @@ final class SnapshotRestore {
                 && viewer.hasPermission(InventoryCommands.MODIFY_PERMISSION);
     }
 
-    static boolean hasCarriedItemsSection(HistoryInventory snapshot) {
-        return CARRIED.stream().anyMatch(snapshot::hasSection);
+    boolean canOffer(Player viewer, HistoryStore.Entry entry, HistoryInventory snapshot) {
+        try {
+            prepare(viewer, entry, snapshot);
+            return true;
+        } catch (InventoryProfileChange.Refused refused) {
+            return false;
+        }
     }
 
     Plan prepare(Player viewer, HistoryStore.Entry entry, HistoryInventory snapshot) {
@@ -62,7 +71,13 @@ final class SnapshotRestore {
         if (sections.isEmpty() || target.getGameMode() == GameMode.SPECTATOR) {
             throw new InventoryProfileChange.Refused("There is no compatible carried inventory to restore.");
         }
-        return new Plan(entry, snapshot, target, target.getWorld(), target.getGameMode(), sections);
+        var active = checkpoints.activeOwner(target);
+        if (!active.world().equals(target.getWorld().getName()) || active.mode() != target.getGameMode()) {
+            throw new InventoryProfileChange.Refused("The target's carried inventory belongs to a different world or mode.");
+        }
+        var plan = new Plan(entry, snapshot, target, target.getWorld(), target.getGameMode(), sections);
+        validateCurrentOwners(plan);
+        return plan;
     }
 
     CompletableFuture<Result> restore(Player viewer, Plan plan) {
@@ -84,7 +99,11 @@ final class SnapshotRestore {
         validatePermission(viewer);
         validateTarget(plan);
         data.validateLiveRestore(live);
-        validateOwners(plan, live);
+        var currentOwners = validateCurrentOwners(plan);
+        validateOwners(plan, section -> {
+            var owner = live.liveOwners().get(section.share());
+            return owner == null ? null : List.of(InventoryHistory.ownerIdentity(owner));
+        });
         var original = InventorySlots.of(live.data());
         var snapshot = plan.contents();
         var replacement = new InventorySlots(
@@ -94,7 +113,8 @@ final class SnapshotRestore {
 
         var backupSections = EnumSet.noneOf(HistoryInventory.Section.class);
         for (var section : HistoryInventory.Section.values()) {
-            if (live.liveOwners().containsKey(section.share())) {
+            var liveOwner = live.liveOwners().get(section.share());
+            if (liveOwner != null && List.of(InventoryHistory.ownerIdentity(liveOwner)).equals(currentOwners.get(section))) {
                 backupSections.add(section);
             }
         }
@@ -105,6 +125,7 @@ final class SnapshotRestore {
                 .thenCompose(id -> data.restoreLive(live, replacement, () -> {
                     validatePermission(viewer);
                     validateTarget(plan);
+                    validateCurrentOwners(plan);
                     var current = HistoryInventory.capture(plan.target(), plan.sections());
                     if (!before.sameSections(current, plan.sections())) {
                         throw new InventoryProfileChange.Refused("The target's items changed while the backup was saving. Review the current inventory and retry.");
@@ -126,15 +147,21 @@ final class SnapshotRestore {
         }
     }
 
-    private static void validateOwners(Plan plan, InventorySnapshot live) {
+    private static void validateOwners(Plan plan, Function<HistoryInventory.Section, List<List<String>>> current) {
         Object layout = JSONValue.parse(plan.entry().owners());
         for (var section : plan.sections()) {
-            var owner = live.liveOwners().get(section.share());
+            var owner = current.apply(section);
             if (owner == null || !(layout instanceof Map<?, ?> map)
-                    || !List.of(InventoryHistory.ownerIdentity(owner)).equals(map.get(section.name()))) {
+                    || !owner.equals(map.get(section.name()))) {
                 throw new InventoryProfileChange.Refused("The snapshot and the target's current inventory must have the same profile owners.");
             }
         }
+    }
+
+    private Map<HistoryInventory.Section, List<List<String>>> validateCurrentOwners(Plan plan) {
+        var current = history.currentOwners(plan.target());
+        validateOwners(plan, current::get);
+        return current;
     }
 
     static String reason(Throwable error) {

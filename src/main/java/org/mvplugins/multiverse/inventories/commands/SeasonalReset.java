@@ -12,6 +12,9 @@ import java.util.logging.Level;
 public final class SeasonalReset {
     public static final String PERMISSION = "inventorynexus.storage.reset";
     public static final String REQUIRES_MARIADB = "Seasonal database reset requires active MariaDB storage.";
+    public static final String BACKUP_REMINDER = "Before restarting, stop the server and keep matching copies of "
+            + "Minecraft player data, InventoryNexus plugin data, and its MariaDB tables. "
+            + "A coordinated external backup is fine.";
 
     private final MultiverseInventories plugin;
 
@@ -35,7 +38,7 @@ public final class SeasonalReset {
         }
         try {
             plugin.getStorageRuntime().scheduleSeasonalReset(clearAdvancements);
-            issuer.sendInfo("Seasonal database reset scheduled. Restart the server to apply it.");
+            issuer.sendInfo("Seasonal database reset scheduled for the next full restart. " + BACKUP_REMINDER);
             return true;
         } catch (IOException failure) {
             plugin.getLogger().log(Level.WARNING, "Could not schedule an InventoryNexus seasonal reset", failure);

@@ -196,9 +196,10 @@ final class ShareHandleListener implements MVInvListener {
             }
             boolean policyChanged = carried.filter(saved -> !saved.reads().equals(
                     SavedInventoryOwners.capture(ownership.policy(), player, source.world(), source.mode()).reads())).isPresent();
+            var destination = new PlayerInventoryCheckpoints.Owner(world, player.getGameMode());
             var outcome = reset.isPresent() ? ReadOnlyShareHandler.startSeason(inventories, player)
                     : pendingLoad
-                    ? new ReadOnlyShareHandler(inventories, player).handleSharingWithOutcome().join()
+                    ? new ReadOnlyShareHandler(inventories, player).loadPendingProfile(source, destination)
                     : policyChanged ? ReadOnlyShareHandler.restoreAfterPolicyChange(inventories, player, carried.orElseThrow())
                     : reconcileSavedOwner(player, source);
             if ((policyChanged || reset.isPresent()) && outcome == ShareTransitionOutcome.VETOED) {
@@ -302,16 +303,17 @@ final class ShareHandleListener implements MVInvListener {
 
     private ShareTransitionOutcome reconcileSavedOwner(Player player, PlayerInventoryCheckpoints.Owner owner) {
         String world = player.getWorld().getName();
+        var destination = new PlayerInventoryCheckpoints.Owner(world, player.getGameMode());
         boolean separateModes = config.getEnableGamemodeShareHandling();
         if (!owner.world().equals(world)) {
             var toType = ProfileTypes.forPlayer(player);
             var fromType = separateModes ? ProfileTypes.forGameMode(owner.mode()) : toType;
             return new WorldChangeShareHandler(inventories, player, owner.world(), world, fromType, toType, owner.mode().name())
-                    .handleSharingWithOutcome().join();
+                    .handleProfileSwitch(owner, destination);
         }
         if (separateModes && owner.mode() != player.getGameMode()) {
             return new GameModeShareHandler(inventories, player, owner.mode(), player.getGameMode())
-                    .handleSharingWithOutcome().join();
+                    .handleProfileSwitch(owner, destination);
         }
         return ShareTransitionOutcome.UNCHANGED;
     }
@@ -334,18 +336,24 @@ final class ShareHandleListener implements MVInvListener {
             // Join and world-change handlers apply the destination profile once the mode is set.
             return;
         }
+        boolean separateModes = config.getEnableGamemodeShareHandling();
+        if (!previous.world().equals(world)) {
+            // A mode change cannot commit a world handoff that was vetoed.
+            if (!separateModes) {
+                history.capture(player, HistoryTrigger.GAME_MODE_CHANGE);
+            }
+            return;
+        }
         try {
-            if (config.getEnableGamemodeShareHandling()) {
-                if (!previous.world().equals(world)) {
-                    // The live inventory still belongs to the source of a vetoed world change.
-                    return;
-                }
+            if (separateModes) {
                 if (previous.mode() != event.getNewGameMode()) {
                     recordLastLocation(player, () -> SingleShareWriter.of(inventories, player, world,
                             ProfileTypes.forGameMode(previous.mode()), Sharables.LAST_LOCATION)
                             .writeModeDeparture(player.getLocation().clone()));
+                    var source = new PlayerInventoryCheckpoints.Owner(previous.world(), previous.mode());
+                    var destination = new PlayerInventoryCheckpoints.Owner(world, event.getNewGameMode());
                     if (new GameModeShareHandler(inventories, player, previous.mode(), event.getNewGameMode())
-                            .handleSharingWithOutcome().join() == ShareTransitionOutcome.VETOED) {
+                            .handleProfileSwitch(source, destination) == ShareTransitionOutcome.VETOED) {
                         return;
                     }
                 }

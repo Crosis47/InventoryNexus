@@ -26,7 +26,7 @@ For LuckPerms groups named `default` and `admin`, use the commands below. Substi
 | `inventorynexus.info` | `/inventorynexus info <world-or-group>` | Inspect a world's or group's membership and shares. |
 | `inventorynexus.list` | `/inventorynexus list` | List configured world groups. |
 | `inventorynexus.config` | `/inventorynexus config <name> [value]`, `/inventorynexus storage` | Read or change properties exposed by the config command. Check the active storage backend and pending writes. |
-| `inventorynexus.storage.reset` | `/inventorynexus admin` → **Seasonal Reset**, `/inventorynexus storage reset` | Confirm a backed-up reset of InventoryNexus MariaDB data at the next full restart, with optional advancement clearing. |
+| `inventorynexus.storage.reset` | `/inventorynexus admin` → **Seasonal Reset**, `/inventorynexus storage reset` | Schedule a reset of InventoryNexus MariaDB data at the next full restart, with optional advancement clearing. Before restarting, stop the server and preserve matching native player data, plugin data, and scoped MariaDB tables. See the [seasonal reset runbook](migration.md#seasonal-reset). |
 | `inventorynexus.reload` | `/inventorynexus reload` | Reload InventoryNexus configuration and group definitions. |
 | `inventorynexus.debug` | `/inventorynexus integrations` | See the status of the optional integrations. |
 | `inventorynexus.cache.stats` | `/inventorynexus cache stats` | Inspect profile cache statistics. |

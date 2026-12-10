@@ -17,7 +17,7 @@ import java.util.Map;
 /** The inventory routes stored alongside the carried items in Minecraft player data. */
 public record SavedInventoryOwners(Map<Sharable<?>, List<ProfileKey>> reads,
                                    Map<Sharable<?>, List<ProfileKey>> writes) {
-    private static final List<Sharable<?>> INVENTORY = List.of(
+    public static final List<Sharable<?>> INVENTORY = List.of(
             Sharables.INVENTORY, Sharables.ARMOR, Sharables.OFF_HAND, Sharables.ENDER_CHEST);
 
     public static SavedInventoryOwners capture(ProfileOwnership.Policy policy, Player player, String world, GameMode mode) {

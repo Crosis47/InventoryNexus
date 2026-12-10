@@ -36,7 +36,7 @@ final class StorageCommand extends InventoriesCommand {
 
     @Subcommand("storage reset")
     @CommandPermission(SeasonalReset.PERMISSION)
-    @Description("Schedule a backed-up reset of InventoryNexus MariaDB data for the next restart.")
+    @Description("Schedule a seasonal reset of InventoryNexus MariaDB data for the next full restart.")
     @Syntax("[--clear-advancements]")
     void onReset(MVCommandIssuer issuer, @Optional String option) {
         if (!reset.available()) {
@@ -53,8 +53,8 @@ final class StorageCommand extends InventoriesCommand {
                 : "Server-wide advancement progress will be kept. ";
         confirmations.addToQueue(CommandQueuePayload.issuer(issuer, SeasonalReset.PERMISSION)
                 .prompt(Message.of("Reset all InventoryNexus MariaDB profiles, name records, and history at the next restart? "
-                        + "InventoryNexus backs up these tables. " + advancements
-                        + "On first login, players start at world spawn with fresh inventories and stats."))
+                        + "The automatic ZIP covers InventoryNexus tables, markers and pending writes only. " + advancements
+                        + "First login overwrites native items, position and player stats. " + SeasonalReset.BACKUP_REMINDER))
                 .action(() -> reset.schedule(issuer, clearAdvancements)));
     }
 }

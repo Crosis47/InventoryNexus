@@ -14,6 +14,8 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.data.ProfileDataSnapshot;
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile;
 import org.mvplugins.multiverse.inventories.profile.InventoryProfileChange;
+import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints;
+import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints.Owner;
 import org.bukkit.inventory.ItemStack;
 import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.share.Sharables;
@@ -66,13 +68,13 @@ public final class ReadOnlyShareHandler extends ShareHandler {
                                                                    SavedInventoryOwners carried) {
         var handler = new ReadOnlyShareHandler(inventories, player);
         handler.carried = carried;
-        return handler.handleSharingWithOutcome().join();
+        return handler.loadCurrentProfile();
     }
 
     public static ShareTransitionOutcome startSeason(MultiverseInventories inventories, Player player) {
         var handler = new ReadOnlyShareHandler(inventories, player);
         handler.seasonalReset = true;
-        var outcome = handler.handleSharingWithOutcome().join();
+        var outcome = handler.loadCurrentProfile();
         if (outcome != ShareTransitionOutcome.VETOED) {
             handler.resetSeasonalDefaults();
             var world = player.getWorld();
@@ -83,6 +85,15 @@ public final class ReadOnlyShareHandler extends ShareHandler {
             }
         }
         return outcome;
+    }
+
+    private ShareTransitionOutcome loadCurrentProfile() {
+        var checkpoints = inventories.getServiceLocator().getService(PlayerInventoryCheckpoints.class);
+        return handleProfileSwitch(checkpoints.activeOwner(player), new Owner(world, player.getGameMode()));
+    }
+
+    public ShareTransitionOutcome loadPendingProfile(Owner source, Owner destination) {
+        return handleProfileSwitch(source, destination, false);
     }
 
     private void resetSeasonalDefaults() {

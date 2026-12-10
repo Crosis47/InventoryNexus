@@ -32,7 +32,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
-/** A restorable SQL export plus any durable edits that have not reached MariaDB. */
+/** Exports InventoryNexus SQL, installation markers and pending writes. Minecraft player files are backed up separately. */
 final class MariaDbBackup {
 
     static Path write(MariaDbQueries queries, List<String> tables, Path directory, DatabaseJournal journal,

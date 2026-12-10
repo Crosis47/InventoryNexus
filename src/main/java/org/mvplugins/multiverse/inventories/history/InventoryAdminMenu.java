@@ -156,10 +156,15 @@ public final class InventoryAdminMenu {
         var actions = new HashMap<Integer, Runnable>();
         var menu = create(viewer, 27, "Confirm Seasonal Reset", actions, Access.RESET);
         menu.setItem(13, icon(Material.PAPER, "Next Full Server Restart", List.of(
-                "Backs up and clears all InventoryNexus profiles and history",
+                "Automatic ZIP: InventoryNexus tables, markers and pending writes",
                 clearAdvancements ? "Archives and clears all server advancement progress" : "Keeps all advancement progress",
-                "Players start with fresh items and stats at world spawn")));
-        button(menu, actions, 11, Material.RED_STAINED_GLASS_PANE, "Schedule Seasonal Reset", () -> {
+                "First login overwrites native items, position and player stats")));
+        menu.setItem(11, icon(Material.RED_STAINED_GLASS_PANE, "Schedule Seasonal Reset", List.of(
+                "Stop the server before applying this reset.",
+                "Before restarting, keep matching copies of Minecraft player data,",
+                "InventoryNexus plugin data and its MariaDB tables.",
+                "A coordinated external backup is fine.")));
+        actions.put(11, () -> {
             if (seasonalReset.schedule(issuer, clearAdvancements)) {
                 open(viewer, issuer);
             }
@@ -459,7 +464,7 @@ public final class InventoryAdminMenu {
         menu.setItem(DETAILS, icon(Material.PAPER, "Snapshot details", previewDetails(entry)));
         button(menu, actions, BACK, Material.ARROW, "Back to history", back);
         exit(viewer, menu, actions, EXIT);
-        if (SnapshotRestore.allowed(viewer) && SnapshotRestore.hasCarriedItemsSection(snapshot)) {
+        if (restoration.canOffer(viewer, entry, snapshot)) {
             menu.setItem(RESTORE, icon(Material.RECOVERY_COMPASS, "Restore Inventory",
                     List.of("Replace captured carried items in the player's current inventory", "Review and confirm before applying")));
             actions.put(RESTORE, () -> confirmRestore(viewer, entry, snapshot, back));

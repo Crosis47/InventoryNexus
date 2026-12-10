@@ -88,10 +88,8 @@ public final class StorageRuntime implements AutoCloseable {
             throw new IllegalStateException("A seasonal database reset requires a full restart with all players disconnected.");
         }
         var request = resetting ? readSeasonalRequest(directory) : null;
-        Path advancementRoot = request != null && request.clearAdvancements()
-                ? SeasonalAdvancements.worldRoot(plugin.getServer()) : null;
         var runtime = CompletableFuture.supplyAsync(() -> openMariaDb(plugin, flat, directory, settings, historySettings,
-                request, advancementRoot)).join();
+                request)).join();
         try {
             locator.bindInstance(ProfileStorage.class, runtime.mariaDb);
             return runtime;
@@ -122,7 +120,7 @@ public final class StorageRuntime implements AutoCloseable {
 
     private static StorageRuntime openMariaDb(MultiverseInventories plugin, FlatFileProfileStorage flat, Path directory,
                                               MariaDbStorageSettings settings, HistorySettings historySettings,
-                                              SeasonalResetRequest request, Path advancementRoot) {
+                                              SeasonalResetRequest request) {
         URLClassLoader driver = null;
         MariaDbProfileStorage database = null;
         MariaDbLiveStorage live = null;
@@ -158,6 +156,9 @@ public final class StorageRuntime implements AutoCloseable {
             database = MariaDbProfileStorage.openForStartup(settings).join();
             database.acquireWriterLease().join();
             UUID generation = readSeasonalId(generationFile, installation);
+            Path advancementRoot = request != null && request.clearAdvancements()
+                    && !request.generation().equals(generation)
+                    ? SeasonalAdvancements.worldRoot(plugin.getServer()) : null;
             var journal = new DatabaseJournal(journalDirectory(directory, installation, generation));
             var backups = directory.resolve("mariadb-backups");
             java.util.function.Consumer<Path> backupSaved = path ->
@@ -171,11 +172,19 @@ public final class StorageRuntime implements AutoCloseable {
             if (request != null) {
                 UUID requested = request.generation();
                 if (!requested.equals(generation)) {
-                    database.resetInstallation(installation, requested, backups, journal, backupSaved).join();
-                    if (request.clearAdvancements()) {
-                        SeasonalAdvancements.archive(advancementRoot, requested, path ->
-                                plugin.getLogger().info("Archived pre-season player advancements at " + path));
-                    }
+                    // The verified ZIP and writer lease are in place when this runs, before any reset DELETE.
+                    database.resetInstallation(installation, requested, backups, journal, backupSaved.andThen(path -> {
+                        if (advancementRoot != null) {
+                            try {
+                                SeasonalAdvancements.archive(advancementRoot, requested, archived ->
+                                        plugin.getLogger().info("Archived pre-season player advancements at " + archived));
+                            } catch (IOException error) {
+                                throw new UncheckedIOException("Clear Advancements could not archive player progress under "
+                                        + advancementRoot + ". The reset is still pending. Check the reported path "
+                                        + "and permissions, keep the archives in place, then restart with players disconnected.", error);
+                            }
+                        }
+                    })).join();
                     writeSeasonalMarker(generationFile, installation, requested, false);
                     plugin.getLogger().info("Published InventoryNexus seasonal generation " + requested);
                     generation = requested;
