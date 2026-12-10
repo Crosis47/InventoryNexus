@@ -8,12 +8,15 @@ import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.internal.dynamiclistener.annotations.DefaultEventPriority;
 import org.mvplugins.multiverse.inventories.internal.dynamiclistener.annotations.EventMethod;
 import org.mvplugins.multiverse.inventories.view.InventoryCommands;
 import org.mvplugins.multiverse.inventories.view.InventoryGUIHelper;
+import org.mvplugins.multiverse.inventories.view.InventoryOpenRequests;
 import org.mvplugins.multiverse.inventories.view.ModifiableInventoryHolder;
 import org.mvplugins.multiverse.inventories.view.ReadOnlyInventoryHolder;
 
@@ -22,12 +25,15 @@ final class InventoryViewListener implements MVInvListener {
     private final MultiverseInventories plugin;
     private final InventoryCommands commands;
     private final InventoryGUIHelper gui;
+    private final InventoryOpenRequests requests;
 
     @Inject
-    InventoryViewListener(MultiverseInventories plugin, InventoryCommands commands, InventoryGUIHelper gui) {
+    InventoryViewListener(MultiverseInventories plugin, InventoryCommands commands, InventoryGUIHelper gui,
+                          InventoryOpenRequests requests) {
         this.plugin = plugin;
         this.commands = commands;
         this.gui = gui;
+        this.requests = requests;
     }
 
     @EventMethod
@@ -85,8 +91,25 @@ final class InventoryViewListener implements MVInvListener {
     }
 
     @EventMethod
+    @DefaultEventPriority(EventPriority.MONITOR)
+    void onInventoryOpen(InventoryOpenEvent event) {
+        if (!event.isCancelled() && event.getPlayer() instanceof Player viewer) {
+            requests.clear(viewer);
+        }
+    }
+
+    @EventMethod
+    @DefaultEventPriority(EventPriority.MONITOR)
+    void onPlayerQuit(PlayerQuitEvent event) {
+        requests.clear(event.getPlayer());
+    }
+
+    @EventMethod
     @DefaultEventPriority(EventPriority.NORMAL)
     void onInventoryClose(InventoryCloseEvent event) {
+        if (event.getPlayer() instanceof Player viewer) {
+            requests.clear(viewer);
+        }
         switch (event.getReason()) {
             case DISCONNECT, DEATH, UNLOADED -> { return; }
             default -> { }

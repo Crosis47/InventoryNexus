@@ -27,6 +27,7 @@ import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.view.InventoryCommands;
+import org.mvplugins.multiverse.inventories.view.InventoryOpenRequests;
 import org.mvplugins.multiverse.inventories.view.InventoryDataProvider;
 import org.mvplugins.multiverse.inventories.view.ReadOnlyInventoryHolder;
 
@@ -70,14 +71,15 @@ public final class InventoryAdminMenu {
     private final WorldGroupManager groups;
     private final SnapshotRestore restoration;
     private final SeasonalReset seasonalReset;
-    private final Map<UUID, Object> requests = new HashMap<>();
+    private final InventoryOpenRequests requests;
     private final Cache<UUID, CompletableFuture<PlayerProfile>> skins = Caffeine.newBuilder()
             .maximumSize(512).expireAfterWrite(Duration.ofMinutes(10)).build();
 
     @Inject
     InventoryAdminMenu(MultiverseInventories plugin, InventoryHistory history, InventoriesConfig config,
                        PlayerNamesMapper names, InventoryDataProvider data, InventoryCommands inventories,
-                       WorldGroupManager groups, SnapshotRestore restoration, SeasonalReset seasonalReset) {
+                       WorldGroupManager groups, SnapshotRestore restoration, SeasonalReset seasonalReset,
+                       InventoryOpenRequests requests) {
         this.plugin = plugin;
         this.history = history;
         this.config = config;
@@ -87,6 +89,7 @@ public final class InventoryAdminMenu {
         this.groups = groups;
         this.restoration = restoration;
         this.seasonalReset = seasonalReset;
+        this.requests = requests;
     }
 
     public void open(Player viewer, MVCommandIssuer issuer) {
@@ -551,17 +554,13 @@ public final class InventoryAdminMenu {
     }
 
     private <T> void request(Player viewer, CompletableFuture<T> result, Access access, Consumer<T> display) {
-        var viewerId = viewer.getUniqueId();
-        var origin = viewer.getOpenInventory();
-        var token = new Object();
-        requests.put(viewerId, token);
+        var request = requests.begin(viewer);
         result.whenComplete((value, failure) -> {
             if (!plugin.isEnabled()) {
                 return;
             }
             Bukkit.getScheduler().runTask(plugin, () -> {
-                if (!requests.remove(viewerId, token) || !access.allows(viewer)
-                        || viewer.getOpenInventory() != origin) {
+                if (!requests.finish(request) || !access.allows(viewer)) {
                     return;
                 }
                 if (failure != null) {

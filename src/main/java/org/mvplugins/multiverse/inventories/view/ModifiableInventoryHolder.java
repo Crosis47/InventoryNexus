@@ -142,7 +142,7 @@ public final class ModifiableInventoryHolder implements InventoryHolder {
         }
         var moving = draft[from];
         var displaced = draft[slot];
-        if (!isValidItemForSlot(gui, moving, slot) || (displaced != null && !isValidItemForSlot(gui, displaced, from))) {
+        if (!canMoveToSlot(gui, moving, slot) || (displaced != null && !canMoveToSlot(gui, displaced, from))) {
             viewer.sendMessage("That item cannot be moved into the selected equipment slot.");
             return;
         }
@@ -237,7 +237,7 @@ public final class ModifiableInventoryHolder implements InventoryHolder {
     }
 
     private int stackLimit(ItemStack item, int slot) {
-        if (slot >= 36 && slot < 40) {
+        if (isArmorSlot(slot)) {
             return 1;
         }
         var online = snapshot.session();
@@ -252,6 +252,14 @@ public final class ModifiableInventoryHolder implements InventoryHolder {
 
     private static boolean isValidItemForSlot(InventoryGUIHelper gui, ItemStack item, int slot) {
         return slot >= ENDER_CHEST_START || gui.isValidItemForSlot(item, slot);
+    }
+
+    private static boolean canMoveToSlot(InventoryGUIHelper gui, ItemStack item, int slot) {
+        return (!isArmorSlot(slot) || item.getAmount() == 1) && isValidItemForSlot(gui, item, slot);
+    }
+
+    private static boolean isArmorSlot(int slot) {
+        return slot >= 36 && slot < 40;
     }
 
     private void toggleEnderChest(Inventory top, InventoryGUIHelper gui) {

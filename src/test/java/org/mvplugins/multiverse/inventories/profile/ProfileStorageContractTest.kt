@@ -1,10 +1,13 @@
 package org.mvplugins.multiverse.inventories.profile
 
 import org.bukkit.GameMode
+import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.event.EventHandler
 import org.bukkit.event.Listener
 import org.bukkit.inventory.ItemStack
+import org.bukkit.potion.PotionEffect
+import org.bukkit.potion.PotionEffectType
 import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
@@ -14,6 +17,7 @@ import org.mvplugins.multiverse.inventories.handleshare.ProfileOwnership
 import org.mvplugins.multiverse.inventories.handleshare.ReadOnlyShareHandler
 import org.mvplugins.multiverse.inventories.handleshare.SavedInventoryOwners
 import org.mvplugins.multiverse.inventories.handleshare.ShareTransitionOutcome
+import org.mvplugins.multiverse.inventories.internal.world.location.UnloadedWorldLocation
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey
@@ -30,9 +34,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -336,6 +342,72 @@ class ProfileStorageContractTest : TestWithMockBukkit() {
         data.deletePlayerProfiles(target).join()
         assertTrue(data.listStoredProfileTypes(target).join().isEmpty())
         assertTrue(Files.exists(sourceFile))
+    }
+
+    @Test
+    fun `concurrent legacy reads keep each player's location and potion effects`() {
+        val legacyWorld = server.addSimpleWorld("legacy-shares")
+        fixture("worlds/legacy-shares/StorageTest.json", """
+            {"SURVIVAL":{"lastLocation":"{\"wo\":\"legacy-shares\",\"x\":12.5,\"y\":64,\"z\":-3,\"ya\":90,\"pi\":15} ",
+                         "potions":"[{\"pt\":1,\"pd\":200,\"pa\":0}] "}}
+        """.trimIndent())
+        fixture("worlds/legacy-shares/OtherLegacy.json", """
+            {"SURVIVAL":{"lastLocation":"{\"wo\":\"legacy-shares\",\"x\":-25,\"y\":72,\"z\":41.5,\"ya\":-45,\"pi\":-10}",
+                         "potions":"[{\"pt\":5,\"pd\":360,\"pa\":2}]"}}
+        """.trimIndent())
+        val firstKey = world(legacyWorld.name).forProfileType(ProfileTypes.SURVIVAL)
+        val secondKey = ProfileScope.of(ContainerType.WORLD, legacyWorld.name,
+            GlobalProfileKey.of(UUID.randomUUID(), "OtherLegacy")).forProfileType(ProfileTypes.SURVIVAL)
+        val firstLocation = Location(legacyWorld, 12.5, 64.0, -3.0, 90f, 15f)
+        val secondLocation = Location(legacyWorld, -25.0, 72.0, 41.5, -45f, -10f)
+        val firstEffects = arrayOf(PotionEffect(PotionEffectType.SPEED, 200, 0))
+        val secondEffects = arrayOf(PotionEffect(PotionEffectType.STRENGTH, 360, 2))
+        val storage = serviceLocator.getService(FlatFileProfileStorage::class.java)
+
+        repeat(256) {
+            val firstRead = storage.readProfile(firstKey)
+            val secondRead = storage.readProfile(secondKey)
+            val first = firstRead.get(5, TimeUnit.SECONDS).orElseThrow()
+            val second = secondRead.get(5, TimeUnit.SECONDS).orElseThrow()
+            assertEquals(firstLocation, first.get(Sharables.LAST_LOCATION))
+            assertContentEquals(firstEffects, first.get(Sharables.POTIONS))
+            assertEquals(secondLocation, second.get(Sharables.LAST_LOCATION))
+            assertContentEquals(secondEffects, second.get(Sharables.POTIONS))
+        }
+    }
+
+    @Test
+    fun `legacy share fallbacks and modern serialization remain compatible`() {
+        val fixtureWorld = server.addSimpleWorld("share-formats")
+        val scope = world(fixtureWorld.name)
+        val key = scope.forProfileType(ProfileTypes.SURVIVAL)
+        val storage = serviceLocator.getService(FlatFileProfileStorage::class.java)
+        val file = fixture("worlds/share-formats/StorageTest.json", """
+            {"SURVIVAL":{"lastLocation":{"wo":"share-formats","x":5,"y":65,"z":-8},
+                         "potions":"[{\"pt\":1,\"pd\":200,\"pa\":0}]"},
+             "CREATIVE":{"lastLocation":"{","potions":"{}","stats":{"hp":"9.0"}}}
+        """.trimIndent())
+        val before = Files.readString(file)
+        val malformed = storage.readProfile(scope.forProfileType(ProfileTypes.CREATIVE))
+            .get(5, TimeUnit.SECONDS).orElseThrow()
+        assertNull(malformed.get(Sharables.LAST_LOCATION))
+        assertContentEquals(emptyArray<PotionEffect>(), malformed.get(Sharables.POTIONS))
+        assertEquals(9.0, malformed.get(Sharables.HEALTH))
+        assertEquals(before, Files.readString(file))
+
+        val location = Location(fixtureWorld, 5.0, 65.0, -8.0)
+        val effects = arrayOf(PotionEffect(PotionEffectType.SPEED, 200, 0))
+        val legacy = storage.readProfile(key).get(5, TimeUnit.SECONDS).orElseThrow()
+        assertEquals(location, legacy.get(Sharables.LAST_LOCATION))
+        assertContentEquals(effects, legacy.get(Sharables.POTIONS))
+
+        val serialized = PlayerProfileJsonSerializer.serialize(legacy, emptyMap())
+        val modern = PlayerProfileJsonSerializer.decodeRecord(PlayerProfileJsonSerializer.encodeRecord(serialized))
+        assertEquals(location, assertIs<UnloadedWorldLocation>(modern["lastLocation"]).toBukkitLocation())
+        assertEquals(effects.toList(), assertIs<List<*>>(modern["potions"]))
+        val restored = PlayerProfileJsonSerializer.deserialize(key, modern)
+        assertEquals(location, assertIs<UnloadedWorldLocation>(restored.get(Sharables.LAST_LOCATION)).toBukkitLocation())
+        assertContentEquals(effects, restored.get(Sharables.POTIONS))
     }
 
     @Test

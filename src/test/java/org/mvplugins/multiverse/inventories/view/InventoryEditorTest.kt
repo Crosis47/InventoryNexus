@@ -9,8 +9,13 @@ import org.bukkit.event.inventory.InventoryAction
 import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.ItemStack
+import org.bukkit.entity.Player
+import org.mockbukkit.mockbukkit.entity.PlayerMock
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
+import org.mvplugins.multiverse.inventories.history.HistoryStore
+import org.mvplugins.multiverse.inventories.history.InventoryAdminMenu
+import org.mvplugins.multiverse.inventories.internal.command.MVCommandManager
 import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile
@@ -19,6 +24,7 @@ import org.mvplugins.multiverse.inventories.profile.key.ContainerType
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes
 import org.mvplugins.multiverse.inventories.share.Sharables
+import java.util.Optional
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
@@ -29,6 +35,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class InventoryEditorTest : TestWithMockBukkit() {
@@ -172,7 +179,7 @@ class InventoryEditorTest : TestWithMockBukkit() {
         val editor = server.addPlayer("Editor")
         editor.addAttachment(multiverseInventories, InventoryCommands.MODIFY_PERMISSION, true)
         val target = server.addPlayer("Target")
-        target.inventory.setItem(0, ItemStack.of(Material.IRON_HELMET))
+        target.inventory.setItem(0, ItemStack.of(Material.SHIELD))
         val snap = provider.load(target, target.world.name).join()
         val read = Bukkit.createInventory(ReadOnlyInventoryHolder(), 45)
         gui.populateInventoryGUI(read, snap.data(), false)
@@ -194,14 +201,32 @@ class InventoryEditorTest : TestWithMockBukkit() {
         click(0, ClickType.SHIFT_LEFT)
         click(0)
         click(41)
-        click(36)
+        click(40)
         assertEquals("Hotbar Slot 1", label(edit.getItem(0)))
         assertTrue(editor.itemOnCursor.isEmpty)
         assertTrue(editor.inventory.isEmpty)
-        assertEquals(Material.IRON_HELMET, edit.getItem(36)!!.type)
+        assertEquals(Material.SHIELD, edit.getItem(40)!!.type)
         assertTrue(edit.getItem(41) != null)
         editor.closeInventory()
-        assertEquals(Material.IRON_HELMET, target.inventory.helmet!!.type)
+        assertEquals(Material.SHIELD, target.inventory.itemInOffHand.type)
+    }
+
+    @Test
+    fun `slot helper accepts empty and filler items in padding but rejects ordinary items there`() {
+        val air = ItemStack(Material.AIR)
+        val filler = gui.createFillerItemForSlot(41, true)
+        val ordinary = ItemStack.of(Material.DIAMOND)
+        assertTrue(gui.isFillerItem(filler))
+        for (slot in 41..44) {
+            assertTrue(gui.isValidItemForSlot(air, slot))
+            assertTrue(gui.isValidItemForSlot(filler, slot))
+            assertFalse(gui.isValidItemForSlot(ordinary, slot))
+        }
+        for (slot in 36..39) {
+            assertFalse(gui.isValidItemForSlot(ordinary, slot))
+        }
+        assertTrue(gui.isValidItemForSlot(ordinary, 40))
+        assertTrue(gui.isValidItemForSlot(ordinary, 0))
     }
 
     @Test
@@ -399,32 +424,122 @@ class InventoryEditorTest : TestWithMockBukkit() {
     }
 
     @Test
-    fun `deferred commands check the viewer session and current command permissions`() {
+    fun `out of order commands cannot replace or save the latest editor draft`() {
+        val viewer = server.addPlayer("Viewer")
+        viewer.addAttachment(multiverseInventories, InventoryCommands.VIEW_PERMISSION, true)
+        viewer.addAttachment(multiverseInventories, InventoryCommands.MODIFY_PERMISSION, true)
+        val target = server.addPlayer("Target")
+        target.inventory.setItem(0, ItemStack.of(Material.DIAMOND, 5))
+        val snapshot = provider.load(target, target.world.name).join()
+        val old = request(viewer, target)
+        val latest = request(viewer, target, modify = true)
+        latest.complete(snapshot)
+        server.scheduler.performOneTick()
+        val draft = viewer.openInventory
+        assertTrue(draft.topInventory.holder is ModifiableInventoryHolder)
+        for (slot in listOf(0, 1)) {
+            server.pluginManager.callEvent(InventoryClickEvent(draft, InventoryType.SlotType.CONTAINER,
+                slot, ClickType.LEFT, InventoryAction.PICKUP_ALL))
+        }
+        assertEquals(5, draft.topInventory.getItem(1)?.amount)
+
+        old.complete(snapshot)
+        server.scheduler.performOneTick()
+        assertSame(draft, viewer.openInventory)
+        assertEquals(5, target.inventory.getItem(0)?.amount)
+        assertNull(target.inventory.getItem(1))
+
+        val issuer = serviceLocator.getService(MVCommandManager::class.java).getCommandIssuer(viewer)
+        serviceLocator.getService(InventoryAdminMenu::class.java).open(viewer, issuer)
+        assertEquals(5, target.inventory.getItem(1)?.amount)
+        assertTrue(target.inventory.getItem(0).let { it == null || it.isEmpty })
+    }
+
+    @Test
+    fun `a newer admin request supersedes a command from the same view`() {
+        val viewer = server.addPlayer("Viewer")
+        viewer.addAttachment(multiverseInventories, InventoryCommands.VIEW_PERMISSION, true)
+        viewer.addAttachment(multiverseInventories, InventoryAdminMenu.HISTORY_PERMISSION, true)
+        val target = server.addPlayer("Target")
+        val snapshot = provider.load(target, target.world.name).join()
+        val menu = serviceLocator.getService(InventoryAdminMenu::class.java)
+        val issuer = serviceLocator.getService(MVCommandManager::class.java).getCommandIssuer(viewer)
+        menu.open(viewer, issuer)
+        val origin = viewer.openInventory
+        val command = request(viewer, target)
+        val admin = CompletableFuture<Optional<HistoryStore.Snapshot>>().also {
+            menu.preview(viewer, it, "No snapshot found")
+        }
+
+        command.complete(snapshot)
+        server.scheduler.performOneTick()
+        assertSame(origin, viewer.openInventory)
+        admin.complete(Optional.empty())
+        server.scheduler.performOneTick()
+        assertTrue(generateSequence(viewer::nextMessage).any { it == "No snapshot found" })
+
+        val pending = request(viewer, target)
+        menu.open(viewer, issuer)
+        val newerMenu = viewer.openInventory
+        pending.complete(snapshot)
+        server.scheduler.performOneTick()
+        assertSame(newerMenu, viewer.openInventory)
+    }
+
+    @Test
+    fun `deferred commands check the origin viewer session and current command permissions`() {
         val viewer = server.addPlayer("Viewer")
         val target = server.addPlayer("Target")
         val world = target.world.name
-        viewer.addAttachment(multiverseInventories, InventoryCommands.VIEW_PERMISSION, true)
+        val viewAccess = viewer.addAttachment(multiverseInventories, InventoryCommands.VIEW_PERMISSION, true)
         assertTrue(server.dispatchCommand(viewer, "inventorynexus view Target $world"))
         server.scheduler.performTicks(2)
         assertTrue(viewer.openInventory?.topInventory?.holder is ReadOnlyInventoryHolder)
         viewer.closeInventory()
-        assertTrue(server.dispatchCommand(viewer, "inventorynexus view Target $world"))
-        viewer.addAttachment(multiverseInventories, InventoryCommands.VIEW_PERMISSION, false)
+        val snapshot = provider.load(target, world).join()
+        val changedView = request(viewer, target)
+        val unrelated = Bukkit.createInventory(null, 9)
+        viewer.openInventory(unrelated)
+        changedView.complete(snapshot)
+        server.scheduler.performOneTick()
+        assertSame(unrelated, viewer.openInventory.topInventory)
+
+        val deniedView = request(viewer, target)
+        deniedView.complete(snapshot)
+        viewAccess.setPermission(InventoryCommands.VIEW_PERMISSION, false)
         server.scheduler.performTicks(2)
         assertFalse(viewer.openInventory?.topInventory?.holder is ReadOnlyInventoryHolder)
 
-        viewer.addAttachment(multiverseInventories, InventoryCommands.MODIFY_PERMISSION, true)
-        assertTrue(server.dispatchCommand(viewer, "inventorynexus modify Target $world"))
-        viewer.addAttachment(multiverseInventories, InventoryCommands.MODIFY_PERMISSION, false)
+        val modifyAccess = viewer.addAttachment(multiverseInventories, InventoryCommands.MODIFY_PERMISSION, true)
+        val deniedModify = request(viewer, target, modify = true)
+        deniedModify.complete(snapshot)
+        modifyAccess.setPermission(InventoryCommands.MODIFY_PERMISSION, false)
         server.scheduler.performTicks(2)
         assertFalse(viewer.openInventory?.topInventory?.holder is ModifiableInventoryHolder)
 
-        viewer.addAttachment(multiverseInventories, InventoryCommands.VIEW_PERMISSION, true)
-        assertTrue(server.dispatchCommand(viewer, "inventorynexus view Target $world"))
+        viewAccess.setPermission(InventoryCommands.VIEW_PERMISSION, true)
+        val disconnected = request(viewer, target)
         assertTrue(viewer.disconnect())
+        val replacement = PlayerMock(server, viewer.name, viewer.uniqueId)
+        server.addPlayer(replacement)
+        replacement.addAttachment(multiverseInventories, InventoryCommands.VIEW_PERMISSION, true)
+        val replacementRequest = request(replacement, target)
+        assertSame(replacement, server.getPlayer(viewer.uniqueId))
+        assertTrue(viewer.isOnline)
+        disconnected.complete(snapshot)
         server.scheduler.performTicks(2)
         assertFalse(viewer.openInventory?.topInventory?.holder is ReadOnlyInventoryHolder)
+        assertFalse(replacement.openInventory?.topInventory?.holder is ReadOnlyInventoryHolder)
+        replacementRequest.complete(snapshot)
+        server.scheduler.performOneTick()
+        assertTrue(replacement.openInventory.topInventory.holder is ReadOnlyInventoryHolder)
     }
+
+    private fun request(viewer: Player, target: Player, modify: Boolean = false): CompletableFuture<InventorySnapshot> =
+        CompletableFuture<InventorySnapshot>().also { pending ->
+            val issuer = serviceLocator.getService(MVCommandManager::class.java).getCommandIssuer(viewer)
+            serviceLocator.getService(InventoryCommands::class.java).open(issuer, viewer, target, modify) { pending }
+        }
 
     private fun items(slot: Int, material: Material, count: Int) =
         arrayOfNulls<ItemStack>(36).also { it[slot] = ItemStack.of(material, count) }

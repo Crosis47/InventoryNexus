@@ -21,8 +21,7 @@ import java.util.Map;
 @Deprecated
 public final class LegacyParsers {
 
-    private static final JSONParser JSON_PARSER = new JSONParser(
-            JSONParser.USE_INTEGER_STORAGE | JSONParser.ACCEPT_TAILLING_SPACE);
+    private static final int LEGACY_JSON_MODE = JSONParser.USE_INTEGER_STORAGE | JSONParser.ACCEPT_TAILLING_SPACE;
 
     /**
      * @param locString Parses this string and creates Location.
@@ -37,7 +36,7 @@ public final class LegacyParsers {
         }
         JSONObject jsonLoc;
         try {
-            jsonLoc = (JSONObject) JSON_PARSER.parse(locString);
+            jsonLoc = (JSONObject) new JSONParser(LEGACY_JSON_MODE).parse(locString);
         } catch (ParseException | ClassCastException e) {
             Logging.warning("Could not parse location! " + e.getMessage());
             return null;
@@ -116,7 +115,7 @@ public final class LegacyParsers {
         }
         JSONArray jsonPotions;
         try {
-            jsonPotions = (JSONArray) JSON_PARSER.parse(potionsString);
+            jsonPotions = (JSONArray) new JSONParser(LEGACY_JSON_MODE).parse(potionsString);
         } catch (ParseException e) {
             Logging.warning("Could not parse potions! " + e.getMessage());
             return potionEffectList.toArray(new PotionEffect[potionEffectList.size()]);

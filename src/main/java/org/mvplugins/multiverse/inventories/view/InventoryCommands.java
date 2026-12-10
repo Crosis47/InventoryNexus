@@ -14,8 +14,10 @@ import org.mvplugins.multiverse.inventories.share.Sharable;
 import org.mvplugins.multiverse.inventories.share.Sharables;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
-import java.util.concurrent.CompletionException;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 
 import static org.mvplugins.multiverse.inventories.internal.locale.message.MessageReplacement.replace;
@@ -31,41 +33,61 @@ public final class InventoryCommands {
     private final MultiverseInventories plugin;
     private final InventoryDataProvider data;
     private final InventoryGUIHelper gui;
+    private final InventoryOpenRequests requests;
 
     @Inject
-    InventoryCommands(MultiverseInventories plugin, InventoryDataProvider data, InventoryGUIHelper gui) {
+    InventoryCommands(MultiverseInventories plugin, InventoryDataProvider data, InventoryGUIHelper gui,
+                      InventoryOpenRequests requests) {
         this.plugin = plugin;
         this.data = data;
         this.gui = gui;
+        this.requests = requests;
     }
 
     public void open(MVCommandIssuer issuer, Player viewer, OfflinePlayer target, String requestedWorld, boolean modify) {
+        open(issuer, viewer, target, modify, () -> data.loadKnownWorld(target, requestedWorld));
+    }
+
+    void open(MVCommandIssuer issuer, Player viewer, OfflinePlayer target, boolean modify,
+              Supplier<CompletableFuture<InventorySnapshot>> load) {
         String name = target.getName() == null ? target.getUniqueId().toString() : target.getName();
         String permission = modify ? MODIFY_PERMISSION : VIEW_PERMISSION;
         issuer.sendInfo(MVInvi18n.INVENTORY_LOADING, replace("{player}").with(name));
-        data.loadKnownWorld(target, requestedWorld).whenComplete((snapshot, failure) -> Bukkit.getScheduler().runTask(plugin, () -> {
-            if (!sameSession(viewer)) {
+        var request = requests.begin(viewer);
+        CompletableFuture<InventorySnapshot> result;
+        try {
+            result = load.get();
+        } catch (RuntimeException failure) {
+            result = CompletableFuture.failedFuture(failure);
+        }
+        result.whenComplete((snapshot, failure) -> {
+            if (!plugin.isEnabled()) {
                 return;
             }
-            if (!canUse(viewer, permission)) {
-                issuer.sendError("You no longer have permission to open this inventory.");
-                return;
-            }
-            try {
-                if (failure != null) {
-                    throw new CompletionException(failure);
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!requests.finish(request)) {
+                    return;
                 }
-                show(issuer, viewer, target, snapshot, name, snapshot.world(), modify, null);
-            } catch (RuntimeException error) {
-                var cause = unwrap(error);
-                issuer.sendError(MVInvi18n.INVENTORY_LOADFAILED,
-                        replace("{error}").with(cause.getMessage() == null
-                                ? Message.of(MVInvi18n.INVENTORY_UNKNOWNLOADERROR) : cause.getMessage()));
-                if (!(cause instanceof InventoryProfileChange.Refused)) {
-                    plugin.getLogger().log(Level.WARNING, "Could not open inventory for " + name, cause);
+                if (!canUse(viewer, permission)) {
+                    issuer.sendError("You no longer have permission to open this inventory.");
+                    return;
                 }
-            }
-        }));
+                try {
+                    if (failure != null) {
+                        throw new CompletionException(failure);
+                    }
+                    show(issuer, viewer, target, snapshot, name, snapshot.world(), modify, null);
+                } catch (RuntimeException error) {
+                    var cause = unwrap(error);
+                    issuer.sendError(MVInvi18n.INVENTORY_LOADFAILED,
+                            replace("{error}").with(cause.getMessage() == null
+                                    ? Message.of(MVInvi18n.INVENTORY_UNKNOWNLOADERROR) : cause.getMessage()));
+                    if (!(cause instanceof InventoryProfileChange.Refused)) {
+                        plugin.getLogger().log(Level.WARNING, "Could not open inventory for " + name, cause);
+                    }
+                }
+            });
+        });
     }
 
     public void showProfile(MVCommandIssuer issuer, Player viewer, InventorySnapshot snapshot, String name,

@@ -1,8 +1,10 @@
 package org.mvplugins.multiverse.inventories.view;
 
+import io.papermc.paper.datacomponent.DataComponentTypes;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -125,10 +127,10 @@ public final class InventoryGUIHelper {
     }
     /**
      * Determines if an ItemStack is valid for a given special inventory slot in the custom GUI.
-     * This method is used for both armor and off-hand slot validation.
+     * Empty and filler items are accepted in every slot, including padding.
      *
      * @param item The ItemStack to check.
-     * @param slot The raw slot number (36-40 for armor/off-hand).
+     * @param slot The raw slot number (36-40 for armor/off-hand, 41-44 for padding).
      * @return True if the item is valid for the slot, false otherwise.
      *
      * @since 5.2
@@ -144,23 +146,18 @@ public final class InventoryGUIHelper {
         }
 
         return switch (slot) {
-            case 36 -> item.getType().name().endsWith("_HELMET");
-            case 37 -> item.getType().name().endsWith("_CHESTPLATE");
-            case 38 -> item.getType().name().endsWith("_LEGGINGS");
-            case 39 -> item.getType().name().endsWith("_BOOTS");
-
-            // Off-hand is very permissive in vanilla. Allow any non-air item.
-            // If you want to restrict this further (e.g., only shields/totems),
-            // add more specific Material checks here.
-            case 40 -> true;
-
-            // Padding slot
-            // Cannot place items in padding slots
+            case 36 -> hasEquipmentSlot(item, EquipmentSlot.HEAD);
+            case 37 -> hasEquipmentSlot(item, EquipmentSlot.CHEST);
+            case 38 -> hasEquipmentSlot(item, EquipmentSlot.LEGS);
+            case 39 -> hasEquipmentSlot(item, EquipmentSlot.FEET);
             case 41, 42, 43, 44 -> false;
-
-            // For non-special slots (main inventory), any item is generally allowed.
             default -> true;
         };
+    }
+
+    private static boolean hasEquipmentSlot(ItemStack item, EquipmentSlot slot) {
+        var equippable = item.getData(DataComponentTypes.EQUIPPABLE);
+        return equippable != null && equippable.slot() == slot;
     }
 
     /**
