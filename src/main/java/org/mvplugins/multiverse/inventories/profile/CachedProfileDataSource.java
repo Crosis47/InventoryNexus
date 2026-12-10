@@ -15,6 +15,7 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -75,6 +76,15 @@ final class CachedProfileDataSource implements ProfileDataSource {
     @Override
     public CompletableFuture<List<String>> listStoredProfileTypes(ProfileScope scope) {
         return storage.listProfileTypes(resolve(scope));
+    }
+
+    @Override
+    public CompletableFuture<Map<ProfileScope, List<String>>> listStoredProfiles(GlobalProfileKey player) {
+        if (storage instanceof MariaDbLiveStorage mariaDb) {
+            // MariaDB scopes are keyed by UUID. Keep the caller's name metadata on the returned scopes.
+            return mariaDb.listStoredProfiles(player);
+        }
+        return ProfileDataSource.super.listStoredProfiles(player);
     }
 
     @Override

@@ -25,7 +25,6 @@ import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileKey;
-import org.mvplugins.multiverse.inventories.profile.key.ProfileScope;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes;
 import org.mvplugins.multiverse.inventories.share.Sharable;
@@ -93,7 +92,6 @@ public final class InventoryDataProvider {
     }
 
     public CompletableFuture<List<ProfileKey>> listProfiles(GlobalProfileKey target) {
-        // Scan sequentially so a server with many worlds does not fill the storage queue in one click.
         return onServer(() -> {
             var allowed = Set.copyOf(ProfileTypes.getApplicableTypes());
             var online = target.getOnlinePlayer();
@@ -102,24 +100,12 @@ public final class InventoryDataProvider {
                 liveRoutes(online).values().stream().filter(key -> allowed.contains(key.getProfileType()))
                         .forEach(profiles::add);
             }
-            return listStoredProfiles(target, ContainerType.GROUP, allowed, profiles)
-                    .thenCompose(ignored -> listStoredProfiles(target, ContainerType.WORLD, allowed, profiles))
-                    .thenApply(ignored -> List.copyOf(profiles));
+            return source.listStoredProfiles(target).thenApply(stored -> {
+                stored.forEach((scope, types) -> types.forEach(id -> ProfileTypes.forName(id).filter(allowed::contains)
+                        .forEach(profileType -> profiles.add(scope.forProfileType(profileType)))));
+                return List.copyOf(profiles);
+            });
         }).thenCompose(future -> future);
-    }
-
-    private CompletableFuture<Void> listStoredProfiles(GlobalProfileKey target, ContainerType type,
-                                                       Set<ProfileType> allowed, Set<ProfileKey> result) {
-        return source.listContainerDataNamesAsync(type).thenCompose(names -> {
-            var scan = CompletableFuture.<Void>completedFuture(null);
-            for (String name : names) {
-                var scope = ProfileScope.of(type, name, target);
-                scan = scan.thenCompose(ignored -> source.listStoredProfileTypes(scope)).thenAccept(types ->
-                        types.forEach(id -> ProfileTypes.forName(id).filter(allowed::contains)
-                                .forEach(profileType -> result.add(scope.forProfileType(profileType)))));
-            }
-            return scan;
-        });
     }
 
     /** Loads a selected group or the effective inventory for a selected world and mode. */

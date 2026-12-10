@@ -11,7 +11,9 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileScope;
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -46,6 +48,28 @@ public interface ProfileDataSource {
      * Enumerates stored profile type identifiers in this scope, including types unknown to the current server.
      */
     CompletableFuture<List<String>> listStoredProfileTypes(ProfileScope scope);
+
+    /** Enumerates a player's stored scopes and raw type identifiers without loading profile contents. */
+    default CompletableFuture<Map<ProfileScope, List<String>>> listStoredProfiles(GlobalProfileKey player) {
+        var profiles = new HashMap<ProfileScope, List<String>>();
+        var scan = CompletableFuture.<Void>completedFuture(null);
+        // Keep file reads sequential so large numbers of worlds do not fill the storage queue.
+        for (var type : List.of(ContainerType.GROUP, ContainerType.WORLD)) {
+            scan = scan.thenCompose(ignored -> listContainerDataNamesAsync(type)).thenCompose(names -> {
+                var reads = CompletableFuture.<Void>completedFuture(null);
+                for (var name : names) {
+                    var scope = ProfileScope.of(type, name, player);
+                    reads = reads.thenCompose(ignored -> listStoredProfileTypes(scope)).thenAccept(types -> {
+                        if (!types.isEmpty()) {
+                            profiles.put(scope, List.copyOf(types));
+                        }
+                    });
+                }
+                return reads;
+            });
+        }
+        return scan.thenApply(ignored -> Map.copyOf(profiles));
+    }
 
     /**
      * Saves the supplied profile state.

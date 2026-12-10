@@ -118,6 +118,19 @@ final class MariaDbLiveStorage implements ProfileStorage, AutoCloseable {
                 .map(DatabaseState.Key::type).sorted().toList());
     }
 
+    synchronized CompletableFuture<Map<ProfileScope, List<String>>> listStoredProfiles(GlobalProfileKey player) {
+        var stored = new HashMap<ProfileScope, List<String>>();
+        // This map already includes locally accepted edits waiting for database publication.
+        for (var key : profiles.keySet()) {
+            if (key.player().equals(player.getPlayerUUID())) {
+                var scope = ProfileScope.of(key.scopeType(), key.scopeName(), player);
+                stored.computeIfAbsent(scope, ignored -> new ArrayList<>()).add(key.type());
+            }
+        }
+        stored.replaceAll((scope, types) -> types.stream().sorted().toList());
+        return CompletableFuture.completedFuture(Map.copyOf(stored));
+    }
+
     @Override
     public synchronized CompletableFuture<Void> deleteProfiles(ProfileScope scope, List<ProfileType> types) {
         return complete(() -> {

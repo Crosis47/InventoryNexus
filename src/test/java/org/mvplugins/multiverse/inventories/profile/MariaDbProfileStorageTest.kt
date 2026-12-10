@@ -29,11 +29,14 @@ import org.mvplugins.multiverse.inventories.profile.key.ContainerKey
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType.GROUP
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType.WORLD
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey
+import org.mvplugins.multiverse.inventories.profile.key.ProfileKey
 import org.mvplugins.multiverse.inventories.profile.key.ProfileScope
 import org.mvplugins.multiverse.inventories.profile.key.ProfileType
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes.CREATIVE
+import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes.SPECTATOR
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes.SURVIVAL
 import org.mvplugins.multiverse.inventories.share.Sharables
+import org.mvplugins.multiverse.inventories.view.InventoryDataProvider
 import java.io.IOException
 import java.sql.DriverManager
 import java.sql.Types
@@ -43,6 +46,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.HexFormat
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -69,6 +73,52 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         "in_test_${UUID.randomUUID().toString().take(8)}_", false, 2, 0, 1200, 2, 12, Duration.ofSeconds(8))
     private val first = GlobalProfileKey.of(UUID.randomUUID(), "StorageTest")
     private val second = GlobalProfileKey.of(UUID.randomUUID(), "Destination")
+
+    @Test
+    fun `current discovery sees pending additions and deletions across worlds and groups`() {
+        startMariaDb()
+        val source = serviceLocator.getService(ProfileDataSource::class.java)
+        val live = serviceLocator.getService(ProfileStorage::class.java) as MariaDbLiveStorage
+        val view = serviceLocator.getService(InventoryDataProvider::class.java)
+        val config = serviceLocator.getService(InventoriesConfig::class.java)
+        config.enableGamemodeShareHandling = true
+        val world = ProfileScope.of(WORLD, "archive", first)
+        val group = ProfileScope.of(GROUP, "archive", first)
+        val removed = world.forProfileType(SURVIVAL)
+        val added = world.forProfileType(CREATIVE)
+        val retained = group.forProfileType(SURVIVAL)
+        val spectator = group.forProfileType(SPECTATOR)
+        fun health(key: ProfileKey) =
+            PlayerProfile.newProfile(key).apply { set(Sharables.HEALTH, 9.0) }
+
+        listOf(removed, retained, spectator, ProfileScope.of(WORLD, "elsewhere", second).forProfileType(SURVIVAL))
+            .forEach { source.forBulkEdit().updatePlayerProfile(health(it)).join() }
+        assertEquals(setOf(removed, retained, spectator), view.listProfiles(first).join().toSet())
+
+        sql().use { sql ->
+            sql.execute("LOCK TABLES ${settings.tablePrefix()}profiles WRITE")
+            try {
+                live.checkpointProfiles(listOf(health(added))).join()
+                live.deleteProfiles(world, listOf(SURVIVAL)).join()
+                val expected = mapOf(world to listOf("CREATIVE"), group to listOf("SPECTATOR", "SURVIVAL"))
+                assertEquals(expected, source.listStoredProfiles(first).get(1, TimeUnit.SECONDS))
+                assertEquals(setOf(added, retained, spectator), view.listProfiles(first).get(1, TimeUnit.SECONDS).toSet())
+                assertEquals(emptyMap(), source.listStoredProfiles(GlobalProfileKey.of(UUID.randomUUID())).join())
+                config.enableGamemodeShareHandling = false
+                assertEquals(listOf(retained), view.listProfiles(first).join())
+            } finally {
+                sql.execute("UNLOCK TABLES")
+            }
+        }
+
+        live.publish { CompletableFuture.completedFuture(Unit) }.join()
+        val online = GlobalProfileKey.of(server.addPlayer("LiveOnly"))
+        assertNotNull(online.onlinePlayer)
+        assertTrue(source.listStoredProfiles(online).join().isEmpty())
+        val routes = view.listProfiles(online).join()
+        assertTrue(routes.isNotEmpty())
+        assertTrue(routes.all { it.playerUUID == online.playerUUID && it.profileType == SURVIVAL })
+    }
 
     @Test
     fun `console metadata batches wait for publication beyond queue capacity and survive restart`() {
@@ -276,6 +326,9 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
         val journal = DatabaseJournal(directory)
         val database = MariaDbProfileStorage.initialize(settings).join()
         database.acquireWriterLease().join()
+        val unknown = DatabaseState.Key.of(group.scope(), "LEGACY")
+        val payload = PlayerProfileJsonSerializer.encodeRecord(mapOf("stats" to mapOf("hp" to "12.0")))
+        database.apply(DatabaseState.Edit.profiles(listOf(DatabaseState.ProfileEdit(unknown, payload)))).join()
         val edits = listOf(world, group).map { key ->
             PlayerProfile.newProfile(key).apply { set(Sharables.HEALTH, 9.0) }
         }
@@ -295,6 +348,8 @@ class MariaDbProfileStorageTest : TestWithMockBukkit() {
             assertFailsWith<CompletionException> { live.writeProfiles(edits).join() }
             assertEquals(9.0, live.readProfile(world).join().orElseThrow().get(Sharables.HEALTH))
             assertEquals(9.0, live.readProfile(group).join().orElseThrow().get(Sharables.HEALTH))
+            assertEquals(mapOf(world.scope() to listOf("SURVIVAL"), group.scope() to listOf("LEGACY", "SURVIVAL")),
+                live.listStoredProfiles(first).join())
         }
         sql().use { it.execute("DROP TRIGGER ${settings.tablePrefix()}hold_batch") }
         val reopened = MariaDbProfileStorage.open(settings).join()

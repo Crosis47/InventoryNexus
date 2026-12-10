@@ -3,6 +3,8 @@ package org.mvplugins.multiverse.inventories.profile
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.profile.key.ContainerType
+import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey
+import org.mvplugins.multiverse.inventories.profile.key.ProfileScope
 import java.nio.file.Files
 import java.sql.DriverManager
 import java.time.Duration
@@ -18,27 +20,35 @@ import kotlin.test.assertEquals
 class MariaDbWarmStateMeasurementTest : TestWithMockBukkit() {
     @Test
     fun `measure warmed profiles and one ordinary name observation`() {
-        for (players in listOf(500, 5000)) measure(players)
+        for (players in listOf(500, 5000)) {
+            measure(players, 6)
+            measure(players, 96)
+        }
     }
 
-    private fun measure(players: Int) {
+    private fun measure(players: Int, scopes: Int) {
         fun env(name: String) = requireNotNull(System.getenv("INVENTORYNEXUS_TEST_MARIADB_" + name))
         val prefix = "in_measure_${UUID.randomUUID().toString().take(8)}_"
         val settings = MariaDbStorageSettings("127.0.0.1", env("PORT").toInt(), env("DATABASE"),
             env("USERNAME"), env("PASSWORD"), prefix, false, 3, 0, 3000, 20, 32, Duration.ofSeconds(30))
         val database = MariaDbProfileStorage.initialize(settings).join()
         database.acquireWriterLease().join()
-        seed(database, players)
+        seed(database, players, scopes)
         val directory = multiverseInventories.dataFolder.toPath().resolve(prefix)
         val journal = DatabaseJournal(directory)
         val before = usedHeap()
         val started = System.nanoTime()
         MariaDbLiveStorage(database, journal, 32, Logger.getAnonymousLogger()).use { live ->
+            if (scopes != 6) {
+                measureDiscovery(live, players * 6, scopes)
+                return
+            }
             val mapper = PlayerNamesMapper(live)
             mapper.loadMap()
             val startupMs = elapsed(started)
             val retained = usedHeap() - before
             assertEquals(players, mapper.keys.size)
+            measureDiscovery(live, players * 6, scopes)
             val url = "jdbc:mariadb://127.0.0.1:${env("PORT")}/${env("DATABASE")}?sslMode=disable"
             DriverManager.getConnection(url, env("USERNAME"), env("PASSWORD")).use { connection ->
                 connection.createStatement().use { sql ->
@@ -73,17 +83,68 @@ class MariaDbWarmStateMeasurementTest : TestWithMockBukkit() {
         }
     }
 
-    private fun seed(database: MariaDbProfileStorage, players: Int) {
+    private fun measureDiscovery(live: MariaDbLiveStorage, rows: Int, scopes: Int) {
+        val player = GlobalProfileKey.of(UUID(4, 0), "Measure00000")
+        var legacyScans = 0
+        fun legacy(): Map<ProfileScope, List<String>> = buildMap {
+            for (type in listOf(ContainerType.GROUP, ContainerType.WORLD)) {
+                legacyScans++
+                for (name in live.listContainers(type).join()) {
+                    val scope = ProfileScope.of(type, name, player)
+                    legacyScans++
+                    val types = live.listProfileTypes(scope).join()
+                    if (types.isNotEmpty()) put(scope, types)
+                }
+            }
+        }
+        fun batch() = live.listStoredProfiles(player).join()
+        val expected = legacy()
+        assertEquals(6, expected.size)
+        assertEquals(scopes + 2, legacyScans)
+        assertEquals(expected, batch())
+        repeat(7) { legacy(); batch() }
+        val before = mutableListOf<Double>()
+        val after = mutableListOf<Double>()
+        fun timeLegacy() {
+            val start = System.nanoTime()
+            val result = legacy()
+            before += elapsed(start)
+            assertEquals(expected, result)
+        }
+        fun timeBatch() {
+            val start = System.nanoTime()
+            val result = batch()
+            after += elapsed(start)
+            assertEquals(expected, result)
+        }
+        repeat(15) { sample ->
+            if (sample % 2 == 0) {
+                timeLegacy()
+                timeBatch()
+            } else {
+                timeBatch()
+                timeLegacy()
+            }
+        }
+        // Each called legacy discovery method traverses every key. The batch has one key traversal.
+        println("DISCOVERY rows=$rows scopes=$scopes legacyScans=${scopes + 2} batchScans=1 " +
+            "legacyVisits=${rows * (scopes + 2)} batchVisits=$rows " +
+            "legacyMedianMs=${before.sorted()[7]} batchMedianMs=${after.sorted()[7]}")
+    }
+
+    private fun seed(database: MariaDbProfileStorage, players: Int, scopes: Int) {
         val random = Random(922)
         (0 until players).chunked(100).forEach { chunk ->
             val names = chunk.associate { UUID(4, it.toLong()) to "Measure%05d".format(it) }
             val profiles = chunk.flatMap { index ->
                 (0 until 6).map { scope ->
+                    val container = (index * 6 + scope) % scopes
                     val payload = ByteArray(768 * (1 + (index + scope) % 5)).also(random::nextBytes)
                     val row = PlayerProfileJsonSerializer.encodeRecord(mapOf("stats" to mapOf("hp" to "20.0"),
                         "inventory_fixture" to Base64.getEncoder().encodeToString(payload)))
-                    DatabaseState.ProfileEdit(DatabaseState.Key(UUID(4, index.toLong()), ContainerType.WORLD,
-                        "world$scope", "SURVIVAL"), row)
+                    val type = if (container % 2 == 0) ContainerType.WORLD else ContainerType.GROUP
+                    DatabaseState.ProfileEdit(DatabaseState.Key(UUID(4, index.toLong()), type,
+                        "scope$container", "SURVIVAL"), row)
                 }
             }
             val globals = names.map { (id, name) ->

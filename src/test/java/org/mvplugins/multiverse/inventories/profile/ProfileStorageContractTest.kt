@@ -25,6 +25,7 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileKey
 import org.mvplugins.multiverse.inventories.profile.key.ProfileScope
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes
 import org.mvplugins.multiverse.inventories.share.Sharables
+import org.mvplugins.multiverse.inventories.view.InventoryDataProvider
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -47,6 +48,26 @@ class ProfileStorageContractTest : TestWithMockBukkit() {
     private lateinit var data: ProfileDataSource
     private lateinit var cache: ProfileCacheManager
     private val owner = GlobalProfileKey.of(UUID.randomUUID(), "StorageTest")
+
+    @Test
+    fun `JSON discovery keeps scope identity and raw types while the current view filters applicable modes`() {
+        val world = world("archive")
+        val group = ProfileScope.of(ContainerType.GROUP, "archive", owner)
+        fixture("worlds/archive/StorageTest.json", """{"CREATIVE":{"stats":{"hp":"12.0"}},"LEGACY":{"extra":"kept"}}""")
+        fixture("groups/archive/StorageTest.json", """{"SURVIVAL":{"stats":{"hp":"9.0"}},"SPECTATOR":{"extra":"kept"}}""")
+        fixture("worlds/other/AnotherPlayer.json", """{"SURVIVAL":{"stats":{"hp":"3.0"}}}""")
+        val expected = mapOf(world to listOf("CREATIVE", "LEGACY"), group to listOf("SPECTATOR", "SURVIVAL"))
+        assertEquals(expected, data.listStoredProfiles(owner).join())
+        assertTrue(data.listStoredProfiles(GlobalProfileKey.of(UUID.randomUUID(), "Absent")).join().isEmpty())
+
+        val config = serviceLocator.getService(InventoriesConfig::class.java)
+        val view = serviceLocator.getService(InventoryDataProvider::class.java)
+        config.enableGamemodeShareHandling = true
+        assertEquals(setOf(world.forProfileType(ProfileTypes.CREATIVE), group.forProfileType(ProfileTypes.SURVIVAL),
+            group.forProfileType(ProfileTypes.SPECTATOR)), view.listProfiles(owner).join().toSet())
+        config.enableGamemodeShareHandling = false
+        assertEquals(listOf(group.forProfileType(ProfileTypes.SURVIVAL)), view.listProfiles(owner).join())
+    }
 
     @Test
     @EnabledOnOs(OS.WINDOWS)
