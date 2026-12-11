@@ -12,6 +12,7 @@ import org.bukkit.event.inventory.InventoryCreativeEvent
 import org.bukkit.event.inventory.InventoryDragEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.ItemStack
+import org.mockbukkit.mockbukkit.entity.PlayerMock
 import org.mvplugins.multiverse.inventories.TestWithMockBukkit
 import org.mvplugins.multiverse.inventories.config.InventoriesConfig
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource
@@ -22,8 +23,10 @@ import org.mvplugins.multiverse.inventories.profile.key.ProfileKey
 import org.mvplugins.multiverse.inventories.profile.key.ProfileTypes
 import org.mvplugins.multiverse.inventories.share.Sharables
 import org.mvplugins.multiverse.inventories.view.InventoryCommands
+import org.mvplugins.multiverse.inventories.view.InventoryDataProvider
 import org.mvplugins.multiverse.inventories.view.ModifiableInventoryHolder
 import org.mvplugins.multiverse.inventories.view.ReadOnlyInventoryHolder
+import org.mvplugins.multiverse.inventories.view.deferredInventoryCommand
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.time.Instant
@@ -321,6 +324,7 @@ class HistoryMenuTest : TestWithMockBukkit() {
         backups[0].second.completeExceptionally(IllegalStateException("simulated backup failure"))
         server.scheduler.performOneTick()
         assertEquals(8, player.inventory.getItem(0)?.amount)
+        assertEquals("Snapshot #41 · Target", title(viewer))
 
         begin()
         confirm()
@@ -348,7 +352,102 @@ class HistoryMenuTest : TestWithMockBukkit() {
         assertEquals(Material.IRON_HELMET, player.inventory.helmet?.type)
         assertEquals(Material.SHIELD, player.inventory.itemInOffHand.type)
         assertEquals(6, player.enderChest.getItem(0)?.amount)
+        assertEquals("Snapshot #41 · Target", title(viewer))
         assertTrue(generateSequence(viewer::nextMessage).any { it.contains("Pre-restore snapshot #43 was saved.") })
+
+        access.setPermission(InventoryCommands.VIEW_PERMISSION, true)
+        val laterTarget = server.addPlayer("LaterTarget")
+        val laterInventory = serviceLocator.getService(InventoryDataProvider::class.java)
+            .load(laterTarget, laterTarget.world.name).join()
+        val laterPreview = HistoryStore.Snapshot(
+            HistoryStore.Entry(99, laterTarget.uniqueId, laterTarget.name, laterTarget.world.name, saved.mode(),
+                saved.owners(), saved.capturedAt(), saved.trigger(), saved.occupiedSlots()),
+            saved.formatVersion(), saved.dataVersion(), "", saved.payload(),
+        )
+        fun deferCommand(modify: Boolean): () -> Unit {
+            val pending = serviceLocator.deferredInventoryCommand(viewer, laterTarget, modify)
+            return { pending.complete(laterInventory) }
+        }
+        fun deferPreview(): () -> Unit {
+            val pending = CompletableFuture<Optional<HistoryStore.Snapshot>>()
+            menu.preview(viewer, pending, "No snapshot found")
+            return { pending.complete(Optional.of(laterPreview)) }
+        }
+        fun confirmWithDifferentItems() {
+            player.inventory.setItem(0, ItemStack.of(Material.EMERALD, 8))
+            openPreview()
+            begin()
+            confirm()
+            assertEquals(Material.EMERALD, player.inventory.getItem(0)?.type)
+        }
+        fun completeRestore() {
+            val backupId = 40L + backups.size
+            assertTrue(backups.last().second.complete(OptionalLong.of(backupId)))
+            server.scheduler.performOneTick()
+            assertEquals(Material.DIAMOND, player.inventory.getItem(0)?.type)
+            assertEquals(4, player.inventory.getItem(0)?.amount)
+            assertTrue(generateSequence(viewer::nextMessage).any {
+                it.startsWith("Restored snapshot #41 ") && it.endsWith("Pre-restore snapshot #$backupId was saved.")
+            })
+        }
+
+        val laterTitle = "LaterTarget @ ${laterTarget.world.name}"
+        val newerRequests = listOf(
+            laterTitle to { deferCommand(false) },
+            "Modify $laterTitle" to { deferCommand(true) },
+            "Snapshot #99 · LaterTarget" to ::deferPreview,
+        )
+        for ((expectedTitle, startRequest) in newerRequests) {
+            confirmWithDifferentItems()
+            val confirmation = viewer.openInventory
+            val finishNewer = startRequest()
+            completeRestore()
+            assertSame(confirmation, viewer.openInventory, expectedTitle)
+            finishNewer()
+            server.scheduler.performOneTick()
+            assertEquals(expectedTitle, title(viewer))
+
+            confirmWithDifferentItems()
+            val finishFirst = startRequest()
+            finishFirst()
+            server.scheduler.performOneTick()
+            assertEquals(expectedTitle, title(viewer))
+            val newerView = viewer.openInventory
+            completeRestore()
+            assertSame(newerView, viewer.openInventory, expectedTitle)
+        }
+
+        confirmWithDifferentItems()
+        viewer.closeInventory()
+        val closed = viewer.openInventory
+        completeRestore()
+        assertSame(closed, viewer.openInventory)
+
+        confirmWithDifferentItems()
+        val denied = viewer.openInventory
+        access.setPermission(InventoryAdminMenu.HISTORY_PERMISSION, false)
+        backups.last().second.complete(OptionalLong.of(60))
+        server.scheduler.performOneTick()
+        assertSame(denied, viewer.openInventory)
+        assertEquals(Material.EMERALD, player.inventory.getItem(0)?.type)
+        assertTrue(generateSequence(viewer::nextMessage).any {
+            it.startsWith("Restore stopped. Restoring requires both inventory history and inventory edit permissions.")
+        })
+
+        access.setPermission(InventoryAdminMenu.HISTORY_PERMISSION, true)
+        confirmWithDifferentItems()
+        assertTrue(viewer.disconnect())
+        val replacement = PlayerMock(server, viewer.name, viewer.uniqueId)
+        server.addPlayer(replacement)
+        replacement.addAttachment(multiverseInventories, InventoryAdminMenu.HISTORY_PERMISSION, true)
+        replacement.addAttachment(multiverseInventories, InventoryCommands.MODIFY_PERMISSION, true)
+        val replacementView = replacement.openInventory
+        backups.last().second.complete(OptionalLong.of(61))
+        server.scheduler.performOneTick()
+        assertSame(replacementView, replacement.openInventory)
+        assertEquals(Material.EMERALD, player.inventory.getItem(0)?.type)
+        assertNull(viewer.nextMessage())
+        assertNull(replacement.nextMessage())
     }
 
     @Test
@@ -381,6 +480,40 @@ class HistoryMenuTest : TestWithMockBukkit() {
         server.scheduler.performOneTick()
         assertEquals("latest", viewer.nextMessage())
         assertNull(viewer.nextMessage())
+    }
+
+    @Test
+    fun `snapshot details distinguish missing and empty main inventory`() {
+        val source = server.addPlayer("Source")
+        val viewer = server.addPlayer("Viewer")
+        viewer.isOp = true
+        source.inventory.setItem(0, ItemStack.of(Material.DIAMOND, 3))
+        source.inventory.helmet = ItemStack.of(Material.IRON_HELMET)
+        val entry = HistoryStore.Entry(42, source.uniqueId, source.name, source.world.name, "SURVIVAL",
+            "{}", Instant.EPOCH, HistoryTrigger.MANUAL, 1)
+        val menu = serviceLocator.getService(InventoryAdminMenu::class.java)
+        fun show(vararg sections: HistoryInventory.Section) {
+            val snapshot = HistoryInventory.capture(source, sections.toSet())
+            menu.showInventory(viewer, entry, HistoryInventory.decode(HistoryInventory.FORMAT_VERSION, snapshot.encode())) {}
+        }
+        fun lore(slot: Int) = assertNotNull(viewer.openInventory.topInventory.getItem(slot)?.itemMeta?.lore())
+            .map(PlainTextComponentSerializer.plainText()::serialize)
+
+        show(HistoryInventory.Section.ARMOR)
+        assertTrue("Main inventory: Not captured" in lore(49))
+        assertTrue((0 until 36).all { viewer.openInventory.topInventory.getItem(it) == null })
+        assertEquals(Material.IRON_HELMET, viewer.openInventory.topInventory.getItem(36)?.type)
+        assertEquals(listOf("Empty"), lore(37))
+        assertEquals(listOf("Not captured"), lore(40))
+
+        show(HistoryInventory.Section.INVENTORY)
+        assertTrue("Main inventory: Captured" in lore(49))
+        assertEquals(ItemStack.of(Material.DIAMOND, 3), viewer.openInventory.topInventory.getItem(27))
+
+        source.inventory.setItem(0, null)
+        show(HistoryInventory.Section.INVENTORY)
+        assertTrue("Main inventory: Captured" in lore(49))
+        assertTrue((0 until 36).all { viewer.openInventory.topInventory.getItem(it) == null })
     }
 
     @Test

@@ -190,7 +190,7 @@ final class HistoryCommand extends InventoriesCommand {
         respond(sender, history.capture(player, HistoryTrigger.MANUAL), id -> sender.sendMessage(id.isPresent()
                 ? "Saved inventory snapshot #" + id.getAsLong() + " for " + playerName + "."
                 : "No new inventory snapshot for " + playerName
-                        + ". Snapshot history skips unchanged inventories and Spectator mode."));
+                        + ". Possible reasons include unchanged data, Spectator mode, or unverified inventory ownership."));
     }
 
     private boolean available(MVCommandIssuer issuer) {

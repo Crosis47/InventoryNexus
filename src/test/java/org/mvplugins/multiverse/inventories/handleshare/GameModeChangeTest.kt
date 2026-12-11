@@ -109,6 +109,13 @@ class GameModeChangeTest : TestWithMockBukkit() {
         assertEquals(item, player.inventory.getItem(0))
         bypass.remove()
         assertTrue(history.history.capture(player, HistoryTrigger.MANUAL).join().isEmpty)
+        player.addAttachment(multiverseInventories, "inventorynexus.history", true)
+        assertTrue(server.dispatchCommand(player, "inventorynexus history capture ModeBypass"))
+        server.scheduler.performOneTick()
+        assertTrue(generateSequence(player::nextMessage).any {
+            it == "No new inventory snapshot for ModeBypass. Possible reasons include unchanged data, " +
+                "Spectator mode, or unverified inventory ownership."
+        })
         assertFailsWith<IllegalArgumentException> { history.history.compareToCurrent(source, player) }
 
         player.gameMode = GameMode.ADVENTURE

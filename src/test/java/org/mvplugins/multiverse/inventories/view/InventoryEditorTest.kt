@@ -16,6 +16,7 @@ import org.mvplugins.multiverse.inventories.config.InventoriesConfig
 import org.mvplugins.multiverse.inventories.history.HistoryStore
 import org.mvplugins.multiverse.inventories.history.InventoryAdminMenu
 import org.mvplugins.multiverse.inventories.internal.command.MVCommandManager
+import org.mvplugins.multiverse.inventories.internal.inject.PluginServiceLocator
 import org.mvplugins.multiverse.inventories.profile.PlayerInventoryCheckpoints
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource
 import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile
@@ -431,8 +432,8 @@ class InventoryEditorTest : TestWithMockBukkit() {
         val target = server.addPlayer("Target")
         target.inventory.setItem(0, ItemStack.of(Material.DIAMOND, 5))
         val snapshot = provider.load(target, target.world.name).join()
-        val old = request(viewer, target)
-        val latest = request(viewer, target, modify = true)
+        val old = serviceLocator.deferredInventoryCommand(viewer, target)
+        val latest = serviceLocator.deferredInventoryCommand(viewer, target, modify = true)
         latest.complete(snapshot)
         server.scheduler.performOneTick()
         val draft = viewer.openInventory
@@ -466,7 +467,7 @@ class InventoryEditorTest : TestWithMockBukkit() {
         val issuer = serviceLocator.getService(MVCommandManager::class.java).getCommandIssuer(viewer)
         menu.open(viewer, issuer)
         val origin = viewer.openInventory
-        val command = request(viewer, target)
+        val command = serviceLocator.deferredInventoryCommand(viewer, target)
         val admin = CompletableFuture<Optional<HistoryStore.Snapshot>>().also {
             menu.preview(viewer, it, "No snapshot found")
         }
@@ -478,7 +479,7 @@ class InventoryEditorTest : TestWithMockBukkit() {
         server.scheduler.performOneTick()
         assertTrue(generateSequence(viewer::nextMessage).any { it == "No snapshot found" })
 
-        val pending = request(viewer, target)
+        val pending = serviceLocator.deferredInventoryCommand(viewer, target)
         menu.open(viewer, issuer)
         val newerMenu = viewer.openInventory
         pending.complete(snapshot)
@@ -497,33 +498,33 @@ class InventoryEditorTest : TestWithMockBukkit() {
         assertTrue(viewer.openInventory?.topInventory?.holder is ReadOnlyInventoryHolder)
         viewer.closeInventory()
         val snapshot = provider.load(target, world).join()
-        val changedView = request(viewer, target)
+        val changedView = serviceLocator.deferredInventoryCommand(viewer, target)
         val unrelated = Bukkit.createInventory(null, 9)
         viewer.openInventory(unrelated)
         changedView.complete(snapshot)
         server.scheduler.performOneTick()
         assertSame(unrelated, viewer.openInventory.topInventory)
 
-        val deniedView = request(viewer, target)
+        val deniedView = serviceLocator.deferredInventoryCommand(viewer, target)
         deniedView.complete(snapshot)
         viewAccess.setPermission(InventoryCommands.VIEW_PERMISSION, false)
         server.scheduler.performTicks(2)
         assertFalse(viewer.openInventory?.topInventory?.holder is ReadOnlyInventoryHolder)
 
         val modifyAccess = viewer.addAttachment(multiverseInventories, InventoryCommands.MODIFY_PERMISSION, true)
-        val deniedModify = request(viewer, target, modify = true)
+        val deniedModify = serviceLocator.deferredInventoryCommand(viewer, target, modify = true)
         deniedModify.complete(snapshot)
         modifyAccess.setPermission(InventoryCommands.MODIFY_PERMISSION, false)
         server.scheduler.performTicks(2)
         assertFalse(viewer.openInventory?.topInventory?.holder is ModifiableInventoryHolder)
 
         viewAccess.setPermission(InventoryCommands.VIEW_PERMISSION, true)
-        val disconnected = request(viewer, target)
+        val disconnected = serviceLocator.deferredInventoryCommand(viewer, target)
         assertTrue(viewer.disconnect())
         val replacement = PlayerMock(server, viewer.name, viewer.uniqueId)
         server.addPlayer(replacement)
         replacement.addAttachment(multiverseInventories, InventoryCommands.VIEW_PERMISSION, true)
-        val replacementRequest = request(replacement, target)
+        val replacementRequest = serviceLocator.deferredInventoryCommand(replacement, target)
         assertSame(replacement, server.getPlayer(viewer.uniqueId))
         assertTrue(viewer.isOnline)
         disconnected.complete(snapshot)
@@ -534,12 +535,6 @@ class InventoryEditorTest : TestWithMockBukkit() {
         server.scheduler.performOneTick()
         assertTrue(replacement.openInventory.topInventory.holder is ReadOnlyInventoryHolder)
     }
-
-    private fun request(viewer: Player, target: Player, modify: Boolean = false): CompletableFuture<InventorySnapshot> =
-        CompletableFuture<InventorySnapshot>().also { pending ->
-            val issuer = serviceLocator.getService(MVCommandManager::class.java).getCommandIssuer(viewer)
-            serviceLocator.getService(InventoryCommands::class.java).open(issuer, viewer, target, modify) { pending }
-        }
 
     private fun items(slot: Int, material: Material, count: Int) =
         arrayOfNulls<ItemStack>(36).also { it[slot] = ItemStack.of(material, count) }
@@ -556,3 +551,13 @@ class InventoryEditorTest : TestWithMockBukkit() {
         return future.orTimeout(1, TimeUnit.SECONDS).join()
     }
 }
+
+internal fun PluginServiceLocator.deferredInventoryCommand(
+    viewer: Player,
+    target: Player,
+    modify: Boolean = false,
+): CompletableFuture<InventorySnapshot> =
+    CompletableFuture<InventorySnapshot>().also { pending ->
+        val issuer = getService(MVCommandManager::class.java).getCommandIssuer(viewer)
+        getService(InventoryCommands::class.java).open(issuer, viewer, target, modify) { pending }
+    }

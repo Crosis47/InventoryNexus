@@ -126,7 +126,13 @@ class WorldChangeTest : TestWithMockBukkit() {
         assertTrue(player.teleport(world.spawnLocation))
         player.inventory.setItem(0, ItemStack.of(Material.ROTTEN_FLESH))
         player.setItemOnCursor(cursor)
-        val bypassed = history.capture(player)
+        player.addAttachment(multiverseInventories, "inventorynexus.history", true)
+        assertTrue(server.dispatchCommand(player, "inventorynexus history capture Bypass"))
+        server.scheduler.performOneTick()
+        val bypassed = history.latest(player, HistoryTrigger.MANUAL)
+        assertTrue(generateSequence(player::nextMessage).any {
+            it == "Saved inventory snapshot #${bypassed.entry().id()} for Bypass."
+        })
         assertFalse("INVENTORY" in history.owners(bypassed))
         assertFalse("CURSOR" in history.owners(bypassed))
         assertNull(history.item(bypassed))

@@ -464,7 +464,7 @@ public final class InventoryAdminMenu {
         copyEquipment(menu, 39, snapshot, ARMOR, 0, "Boots");
         copyEquipment(menu, 40, snapshot, OFF_HAND, 0, "Off-hand");
         copyEquipment(menu, 41, snapshot, CURSOR, 0, "Cursor");
-        menu.setItem(DETAILS, icon(Material.PAPER, "Snapshot details", previewDetails(entry)));
+        menu.setItem(DETAILS, icon(Material.PAPER, "Snapshot details", previewDetails(entry, snapshot)));
         button(menu, actions, BACK, Material.ARROW, "Back to history", back);
         exit(viewer, menu, actions, EXIT);
         if (restoration.canOffer(viewer, entry, snapshot)) {
@@ -501,6 +501,7 @@ public final class InventoryAdminMenu {
             actions.remove(15);
             menu.clear(15);
             menu.setItem(11, icon(Material.CLOCK, "Saving pre-restore snapshot", List.of()));
+            var request = requests.begin(viewer);
             restoration.restore(viewer, plan).whenComplete((result, failure) -> {
                 if (!plugin.isEnabled()) {
                     return;
@@ -520,7 +521,7 @@ public final class InventoryAdminMenu {
                         };
                         viewer.sendMessage(status + " Pre-restore snapshot #" + result.backup() + " was saved.");
                     }
-                    if (Access.HISTORY.allows(viewer) && viewer.getOpenInventory().getTopInventory() == menu) {
+                    if (requests.finish(request) && Access.HISTORY.allows(viewer)) {
                         preview.run();
                     }
                 });
@@ -535,7 +536,7 @@ public final class InventoryAdminMenu {
         for (int slot = 0; slot < 27; slot++) {
             menu.setItem(slot, snapshot.copyItem(ENDER_CHEST, slot));
         }
-        menu.setItem(31, icon(Material.PAPER, "Snapshot details", previewDetails(entry)));
+        menu.setItem(31, icon(Material.PAPER, "Snapshot details", previewDetails(entry, snapshot)));
         button(menu, actions, 27, Material.ARROW, "Back to inventory", () -> showInventory(viewer, entry, snapshot, back));
         exit(viewer, menu, actions, 33);
         viewer.openInventory(menu);
@@ -622,8 +623,9 @@ public final class InventoryAdminMenu {
                 words(entry.trigger().name()), entry.occupiedSlots() + " occupied slots");
     }
 
-    private static List<String> previewDetails(HistoryStore.Entry entry) {
+    private static List<String> previewDetails(HistoryStore.Entry entry, HistoryInventory snapshot) {
         var details = new ArrayList<>(captureDetails(entry));
+        details.add("Main inventory: " + (snapshot.hasSection(INVENTORY) ? "Captured" : "Not captured"));
         details.add("Armor, off-hand, and cursor are in row 5.");
         owners(entry.owners()).forEach(owner -> details.add(words(owner.section()) + ": "
                 + words(owner.scope().type().name()) + " " + owner.scope().name() + " · " + words(owner.profile())));
