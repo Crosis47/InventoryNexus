@@ -159,7 +159,8 @@ final class MariaDbInventoryHistory implements HistoryStore {
                 SELECT players.player_uuid, s.player_name
                 FROM (SELECT DISTINCT player_uuid FROM %s) players
                 JOIN %s s ON s.id = (
-                    SELECT latest.id FROM %s latest WHERE latest.player_uuid = players.player_uuid AND latest.game_mode <> 'SPECTATOR'
+                    SELECT latest.id FROM %s latest FORCE INDEX (player_time)
+                    WHERE latest.player_uuid = players.player_uuid AND latest.game_mode <> 'SPECTATOR'
                     ORDER BY latest.captured_ms DESC, latest.id DESC LIMIT 1
                 )
                 ORDER BY LOWER(s.player_name), players.player_uuid LIMIT ? OFFSET ?
